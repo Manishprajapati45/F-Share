@@ -34,10 +34,12 @@ jobs:
           cache: pip
           cache-dependency-path: services/api/pyproject.toml
 
-      - name: Repo & Backend checks
+      - name: Verify repository structure & env template
+        run: python3 -m unittest scripts/verify_phase1.py -v
+
+      - name: Backend lint & tests
         working-directory: services/api
         run: |
-          python3 -m unittest ../../scripts/verify_phase1.py -v
           python -m pip install -e ".[dev]"
           ruff check .
           pytest -v
