@@ -1,0 +1,50 @@
+# File-Sharing System (Blip + LocalSend Inspired)
+
+A cross-platform file-sharing application supporting **Cloud/Server transfers** (across any network via short-lived links, QR codes, and short transfer codes), **Nearby LAN transfers** (direct device-to-device over Wi-Fi/LAN without routing file bytes through the cloud), and **Hybrid route selection**.
+
+## Project Status
+
+- **Completed:**
+  - Phase 1 — Project Planning & Environment Setup
+  - Phase 2 — Flutter Frontend Foundation (`flutter analyze`: 0 issues; `flutter test`: 9/9 passing)
+  - Phase 3 — FastAPI Backend Foundation (`ruff check`: 0 issues; `pytest`: 7/7 passing)
+- **Next Phase:** Phase 4 — PostgreSQL Database and Models
+- **Architecture Strategy:** Cloud-first MVP, followed by Nearby LAN discovery and direct encrypted LAN transfer, unified under a clean transfer engine.
+
+See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.
+
+## Technology Stack
+
+| Layer | Choice | Purpose |
+| --- | --- | --- |
+| Client | Flutter + Dart (Material 3) | Cross-platform UI and modular transfer engine |
+| Backend API | Python + FastAPI + WebSockets | Auth, transfer sessions, authorization, real-time events |
+| Database | PostgreSQL + SQLAlchemy + Alembic | Transfer metadata, devices, events, expiry (never file bytes) |
+| Object Storage | S3-compatible (MinIO locally) | Private buckets + short-lived presigned upload/download URLs |
+| Local Discovery | mDNS / DNS-SD (RFC 6762 / 6763) | Zero-conf peer discovery on the same LAN |
+| Local Transport | HTTPS over LAN | Authenticated, encrypted direct device-to-device transfer |
+| Infrastructure | Docker, Docker Compose, Nginx | Local services & production reverse proxy |
+| Testing | Pytest + Flutter Test | Unit, API, and integration tests |
+
+## Quick Start (Phase 1 Environment)
+
+1. Copy the environment template:
+   ```bash
+   cp .env.example .env
+   ```
+2. Run the environment check script to verify required tools on macOS:
+   ```bash
+   ./scripts/check_env.sh
+   ```
+3. Once Docker is installed, validate the Compose configuration:
+   ```bash
+   docker compose config
+   ```
+
+## Documentation
+
+- [System Architecture](docs/architecture.md)
+- [Initial API Contract](docs/api.md)
+- [Threat Model & Security Controls](docs/threat-model.md)
+- [Implementation Checklist](docs/roadmap-checklist.md)
+- [ADR 0001: Cloud-First MVP & Stack Decisions](docs/decisions/0001-cloud-first-and-stack.md)

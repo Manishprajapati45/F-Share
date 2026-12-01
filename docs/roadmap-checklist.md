@@ -1,0 +1,57 @@
+# Implementation Checklist
+
+This document tracks progress across all 10 phases of the project. Do not advance to the next phase while critical errors in the current phase remain unresolved.
+
+## Phase 1: Project Planning and Environment Setup
+- [x] Read and analyze full project roadmap PDF
+- [x] Define final architecture (Cloud, Local, Hybrid) & threat model
+- [x] Create monorepo directory structure & initialize Git
+- [x] Create `.env.example`, `.gitignore`, `docker-compose.yml`, and environment check script
+- [x] Verify local toolchain on MacBook Air M5 (`flutter`, `dart`, `docker`, `python3`, `git`, `.env`)
+
+## Phase 2: Flutter Frontend Foundation
+- [x] Initialize Flutter app in `apps/client_flutter` (macOS, Android, iOS, Linux, Windows runners)
+- [x] Configure Material 3 light/dark themes, responsive shell (desktop sidebar + mobile bottom bar/drawer), and navigation
+- [x] Scaffold all 10 application screens with clean architecture layers (`app/`, `core/`, `features/`)
+- [x] Add unit & widget tests and verify `flutter analyze` and `flutter test` pass (9/9 tests passing)
+
+## Phase 3: FastAPI Backend Foundation
+- [x] Initialize Python project (`services/api`) with FastAPI, Pydantic Settings, Ruff, Pytest
+- [x] Implement `/health` & `/api/v1/health`, structured error handling, CORS, security headers, and request-ID logging
+- [x] Build API container image (`infra/docker/api.Dockerfile`) and verify `ruff` + `pytest` pass (7/7 tests passing)
+
+## Phase 4: PostgreSQL Database and Models
+- [ ] Configure SQLAlchemy async/sync engine & Alembic migrations
+- [ ] Implement tables: `users`, `devices`, `transfers`, `transfer_files`, `transfer_events`
+- [ ] Implement transfer CRUD, token hashing, expiry, and revocation endpoints + tests
+
+## Phase 5: Cloud File Upload and Download
+- [ ] Integrate MinIO / S3-compatible private bucket client
+- [ ] Implement presigned / multipart / resumable upload & download authorization
+- [ ] Implement client streaming upload/download & SHA-256 verification
+- [ ] Add end-to-end transfer tests (including large file streaming)
+
+## Phase 6: Sharing Links, QR Codes, and Transfer Codes
+- [ ] Generate unguessable share links, QR code UI, and rate-limited short transfer codes
+- [ ] Implement recipient preview screen + explicit Accept / Reject flow
+- [ ] Add optional password protection, expiry, and download-count limits
+
+## Phase 7: Real-Time Transfer Progress
+- [ ] Implement authenticated WebSocket endpoint (`WS /api/v1/transfers/{id}/events`)
+- [ ] Stream real-time byte-accurate upload/download progress & recipient status updates
+- [ ] Add polling fallback for restricted networks
+
+## Phase 8: Local Device Discovery
+- [ ] Implement mDNS / DNS-SD advertisement and discovery per target OS
+- [ ] Handle OS permissions (macOS/iOS Local Network, Android multicast/Wi-Fi, Windows Firewall)
+- [ ] Populate **Nearby Devices** screen with live peer availability
+
+## Phase 9: Direct LAN File Transfer
+- [ ] Implement embedded local HTTPS server & peer certificate/PIN authentication
+- [ ] Implement incoming transfer approval prompt & direct LAN byte streaming
+- [ ] Implement Hybrid mode route recommendation (without silent fallback)
+
+## Phase 10: Security, Testing, and Deployment
+- [ ] Add rate limiting, MIME/signature checks, cleanup background worker, and Nginx TLS config
+- [ ] Run full Pytest + Flutter + integration test suite
+- [ ] Prepare platform build checklists (macOS, Android, Windows, Linux, iOS) & production deployment guide

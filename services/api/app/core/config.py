@@ -1,0 +1,74 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_DEFAULT_ENV_FILE = _REPO_ROOT / ".env"
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables or root .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(_DEFAULT_ENV_FILE) if _DEFAULT_ENV_FILE.exists() else ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "FileShare API"
+    app_version: str = "0.1.0"
+    app_env: Literal["development", "test", "staging", "production"] = "development"
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    api_v1_prefix: str = "/api/v1"
+
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://localhost:8080"]
+    )
+
+    # Secrets (never hardcoded for production; fail fast in staging/production)
+    secret_key: str = "dev-only-insecure-secret-override-in-env"
+    token_pepper: str = "dev-only-insecure-pepper-override-in-env"
+
+    # Transfer limits
+    max_file_size_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GiB
+    max_files_per_transfer: int = 25
+    default_transfer_ttl_hours: int = 24
+    presigned_url_ttl_seconds: int = 900
+
+    # Database & Storage URLs (used starting Phases 4 and 5)
+    database_url: str = "postgresql+psycopg://localhost:5432/fileshare"
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_region: str = "us-east-1"
+    s3_bucket_name: str = "fileshare-private"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_use_ssl: bool = False
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
+        if isinstance(value, str):
+            return [origin.strip() for origin in value.split(",") if origin.strip()]
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_safety(self) -> "Settings":
+        if self.app_env in {"staging", "production"}:
+            insecure_markers = ("CHANGE_ME", "dev-only-insecure")
+            for field_name in ("secret_key", "token_pepper"):
+                val = getattr(self, field_name)
+                if not val or any(marker in val for marker in insecure_markers) or len(val) < 24:
+                    raise ValueError(
+                        f"{field_name} must be configured with a strong secret in {self.app_env}"
+                    )
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached settings instance."""
+    return Settings()
