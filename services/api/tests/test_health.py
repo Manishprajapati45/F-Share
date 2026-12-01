@@ -1,25 +1,20 @@
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
-from app.main import create_app
 
 
-def _make_test_client() -> TestClient:
-    settings = Settings(app_env="test")
-    app = create_app(settings)
-    return TestClient(app)
-
-
-def test_root_and_v1_health_endpoints() -> None:
-    client = _make_test_client()
-
+def test_root_and_v1_health_endpoints(
+    client: TestClient,
+    test_settings: Settings,
+) -> None:
     for path in ("/health", "/api/v1/health"):
         response = client.get(path)
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "ok"
-        assert body["service"] == "FileShare API"
+        assert body["service"] == test_settings.app_name
         assert body["environment"] == "test"
+        assert body["database"] == "ok"
         assert "timestamp" in body
 
         assert response.headers["X-Content-Type-Options"] == "nosniff"
@@ -28,9 +23,7 @@ def test_root_and_v1_health_endpoints() -> None:
         assert response.headers["X-Request-ID"]
 
 
-def test_request_id_propagation_and_sanitization() -> None:
-    client = _make_test_client()
-
+def test_request_id_propagation_and_sanitization(client: TestClient) -> None:
     valid_resp = client.get("/health", headers={"X-Request-ID": "req-abc_123"})
     assert valid_resp.headers["X-Request-ID"] == "req-abc_123"
 

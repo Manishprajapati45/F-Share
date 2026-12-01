@@ -1,1 +1,11 @@
-"""SQLAlchemy ORM models (populated in Phase 4)."""
+"""SQLAlchemy ORM entity exports."""
+
+from app.models.entities import Device, Transfer, TransferEvent, TransferFile, User
+
+__all__ = [
+    "Device",
+    "Transfer",
+    "TransferEvent",
+    "TransferFile",
+    "User",
+]

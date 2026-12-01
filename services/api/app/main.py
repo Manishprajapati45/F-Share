@@ -28,7 +28,13 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Device-ID",
+            "X-Request-ID",
+            "X-Transfer-Token",
+        ],
     )
     application.add_middleware(SecurityAndRequestContextMiddleware)
 

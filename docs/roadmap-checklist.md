@@ -21,9 +21,9 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Build API container image (`infra/docker/api.Dockerfile`) and verify `ruff` + `pytest` pass (7/7 tests passing)
 
 ## Phase 4: PostgreSQL Database and Models
-- [ ] Configure SQLAlchemy async/sync engine & Alembic migrations
-- [ ] Implement tables: `users`, `devices`, `transfers`, `transfer_files`, `transfer_events`
-- [ ] Implement transfer CRUD, token hashing, expiry, and revocation endpoints + tests
+- [x] Configure SQLAlchemy 2.0 engine, session lifecycle, & Alembic migrations
+- [x] Implement & migrate tables: `users`, `devices`, `transfers`, `transfer_files`, `transfer_events`
+- [x] Implement device registration, transfer creation, authorized lookup, expiry, and revocation endpoints + tests (10/10 Pytest passing)
 
 ## Phase 5: Cloud File Upload and Download
 - [ ] Integrate MinIO / S3-compatible private bucket client
