@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-and-repo:
+    name: Repo & FastAPI Backend Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/api/pyproject.toml
+
+      - name: Verify repository structure & env template
+        run: python3 -m unittest scripts/verify_phase1.py -v
+
+      - name: Install FastAPI backend & dev dependencies
+        working-directory: services/api
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint backend with Ruff
+        working-directory: services/api
+        run: ruff check .
+
+      - name: Run backend Pytest suite
+        working-directory: services/api
+        run: pytest -v
+
+  flutter-checks:
+    name: Flutter Analyze & Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: apps/client_flutter
+        run: flutter pub get
+
+      - name: Analyze Dart/Flutter code
+        working-directory: apps/client_flutter
+        run: flutter analyze
+
+      - name: Run Flutter widget & unit tests
+        working-directory: apps/client_flutter
+        run: flutter test

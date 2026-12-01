@@ -96,6 +96,23 @@ flutter run --dart-define=API_BASE_URL=http://localhost:8000
 | Native Android APK / AAB Release Builds | Not compiled on this machine | Android Studio / Android SDK `cmdline-tools` + signing keystore required |
 | Windows / Linux Desktop Builds | Code structured, not compiled on this machine | Must be built on target Windows (`flutter build windows`) and Linux (`flutter build linux`) hosts |
 
+### Automated Multi-Platform Builds via GitHub Actions
+The repository includes [ci.yml](../.github/workflows/ci.yml) (runs on every push/PR) and [release.yml](../.github/workflows/release.yml) (builds and attaches release packages to **GitHub Releases**):
+
+1. Optional: In GitHub **Settings -> Secrets and variables -> Actions -> Variables**, add `API_BASE_URL` (for example `https://share.yourdomain.com`).
+2. Either push a version tag:
+   ```bash
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+   **or** open GitHub **Actions -> Build & Publish Multi-Platform Releases -> Run workflow** (you can pass `tag_name` and `api_base_url` directly in the UI).
+3. GitHub Actions builds and publishes:
+   - `FileShare-android.apk` & `FileShare-android.aab`
+   - `FileShare-windows-x64.zip`
+   - `FileShare-linux-x64.tar.gz`
+   - `FileShare-macos.zip`
+   - `FileShare-ios-unsigned.zip` (unsigned iOS bundle; TestFlight / App Store installation on iPhones requires Apple Developer signing in Xcode/App Store Connect)
+
 ### Release Build Commands (Target Host / CI)
 - **macOS:** `flutter build macos --release --dart-define=API_BASE_URL=https://fileshare.example.com` (requires full Xcode + notarization entitlements for mDNS/LAN network access)
 - **iOS:** `flutter build ipa --release --dart-define=API_BASE_URL=https://fileshare.example.com` (requires Xcode, Apple Developer provisioning profile, and `NSLocalNetworkUsageDescription` + `_fileshare._tcp` Bonjour entries in `Info.plist`)

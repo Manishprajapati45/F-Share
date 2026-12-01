@@ -14,6 +14,11 @@ import '../services/transfer_realtime_client.dart';
 import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
 
+const String _defaultApiBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'http://localhost:8000',
+);
+
 class AppState extends ChangeNotifier {
   AppState({
     CloudApiClient? cloudClient,
@@ -21,7 +26,8 @@ class AppState extends ChangeNotifier {
     LocalDiscoveryService? localDiscovery,
     LocalLanClient? lanClient,
   })  : _cloudClient =
-            cloudClient ?? CloudApiClient(baseUrl: 'http://localhost:8000') {
+            cloudClient ?? CloudApiClient(baseUrl: _defaultApiBaseUrl) {
+    _backendUrl = _cloudClient.baseUrl;
     final deviceId =
         localDiscovery?.localDeviceId ?? 'dev_${DateTime.now().microsecondsSinceEpoch}';
     _realtimeClient =
@@ -45,7 +51,7 @@ class AppState extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.system;
   TransferMode _defaultMode = TransferMode.hybrid;
   String _deviceName = 'My Device';
-  String _backendUrl = 'http://localhost:8000';
+  String _backendUrl = _defaultApiBaseUrl;
   bool _requireManualAccept = true;
   bool _warnRiskyFileTypes = true;
   int _cloudExpiryHours = 24;

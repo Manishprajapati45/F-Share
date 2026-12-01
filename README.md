@@ -20,6 +20,13 @@ A cross-platform file-sharing application supporting **Cloud/Server transfers** 
 
 See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.
 
+## Download & Install (End Users)
+
+- **Android, Windows, Linux, macOS:** Download prebuilt binaries from the repository's [GitHub Releases](https://github.com/Manishprajapati45/file-sharing-app/releases) page (built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) when you push a `v*.*.*` tag or run the workflow manually in GitHub Actions).
+  - **Nearby LAN Mode** works out of the box on the same Wi-Fi without any backend server.
+  - **Cloud Mode** (across different networks) uses your deployed HTTPS backend URL — bake it in via the workflow's `api_base_url` input / `API_BASE_URL` repository variable, or enter it inside the app under **Settings -> Backend URL**.
+- **iPhone / iPad:** Apple does not permit direct unsigned website `.ipa` installs for end users; distribute signed builds via **TestFlight** or the **App Store** using a Mac with full Xcode and an Apple Developer Program account (an unsigned iOS bundle artifact is also produced by CI for verification/signing).
+
 ## Technology Stack
 
 | Layer | Choice | Purpose |
