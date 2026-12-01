@@ -95,6 +95,17 @@ class NearbyScreen extends StatelessWidget {
                             color: scheme.onSurfaceVariant,
                           ),
                     ),
+                    if (appState.isLanReceiverRunning &&
+                        appState.lanCertShortFingerprint != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'LAN HTTPS Listener Port ${appState.localListenPort} • TLS Pin: ${appState.lanCertShortFingerprint}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ],
                   ],
                 ),
               ),

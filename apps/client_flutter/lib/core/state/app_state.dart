@@ -6,7 +6,10 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/transfer_models.dart';
 import '../services/cloud_api_client.dart';
+import '../services/lan_tls_identity.dart';
 import '../services/local_discovery_service.dart';
+import '../services/local_lan_client.dart';
+import '../services/local_lan_server.dart';
 import '../services/transfer_realtime_client.dart';
 import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
@@ -16,21 +19,28 @@ class AppState extends ChangeNotifier {
     CloudApiClient? cloudClient,
     TransferRealtimeClient? realtimeClient,
     LocalDiscoveryService? localDiscovery,
+    LocalLanClient? lanClient,
   })  : _cloudClient =
             cloudClient ?? CloudApiClient(baseUrl: 'http://localhost:8000') {
+    final deviceId =
+        localDiscovery?.localDeviceId ?? 'dev_${DateTime.now().microsecondsSinceEpoch}';
     _realtimeClient =
         realtimeClient ?? TransferRealtimeClient(apiClient: _cloudClient);
     _localDiscovery = localDiscovery ??
-        LocalDiscoveryService(
-          localDeviceId: 'dev_${DateTime.now().microsecondsSinceEpoch}',
-        );
+        LocalDiscoveryService(localDeviceId: deviceId);
+    _lanClient = lanClient ?? LocalLanClient(localDeviceId: deviceId);
   }
 
   final CloudApiClient _cloudClient;
   late final TransferRealtimeClient _realtimeClient;
   late final LocalDiscoveryService _localDiscovery;
+  late final LocalLanClient _lanClient;
+  LanTlsIdentity? _lanIdentity;
+  LocalLanServer? _lanServer;
   StreamSubscription<List<DiscoveredPeer>>? _peersSub;
+  StreamSubscription<List<IncomingLanSession>>? _lanSessionsSub;
   DiscoveredPeer? _selectedLanPeer;
+  final List<IncomingLanSession> _incomingLanSessions = [];
 
   ThemeMode _themeMode = ThemeMode.system;
   TransferMode _defaultMode = TransferMode.hybrid;
@@ -79,7 +89,11 @@ class AppState extends ChangeNotifier {
   DiscoveryStatus get localDiscoveryStatus => _localDiscovery.status;
   String? get localDiscoveryDetail => _localDiscovery.statusDetail;
   DiscoveredPeer? get selectedLanPeer => _selectedLanPeer;
-  int get localListenPort => 53318;
+  int get localListenPort => _lanServer?.boundPort ?? 53318;
+  bool get isLanReceiverRunning => _lanServer?.isRunning ?? false;
+  String? get lanCertShortFingerprint => _lanIdentity?.shortFingerprint;
+  List<IncomingLanSession> get incomingLanSessions =>
+      List.unmodifiable(_incomingLanSessions);
   bool get isBusy => _isBusy;
   String? get lastError => _lastError;
   TransferSession? get latestCompletedShare => _latestCompletedShare;
@@ -709,12 +723,61 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     unawaited(_peersSub?.cancel());
+    unawaited(_lanSessionsSub?.cancel());
+    unawaited(_lanServer?.dispose());
     unawaited(_localDiscovery.dispose());
     unawaited(_realtimeClient.dispose());
     super.dispose();
   }
 
-  Future<void> startLocalDiscovery({String? fingerprint}) async {
+  Future<void> startLocalDiscovery({
+    String? fingerprint,
+    bool startLanReceiver = true,
+  }) async {
+    String? effectiveFingerprint = fingerprint;
+    if (startLanReceiver && _lanServer == null) {
+      _lanIdentity ??= LanTlsIdentity.generate(commonName: _deviceName);
+      final server = LocalLanServer(
+        deviceId: _localDiscovery.localDeviceId,
+        deviceName: _deviceName,
+        platformName: Platform.operatingSystem,
+        tlsIdentity: _lanIdentity!,
+        saveDirectoryProvider: _resolveDefaultDownloadDirectory,
+      );
+      server.onSessionUpdated = (session) {
+        if (session.status == TransferStatus.completed) {
+          _transferHistory.insert(
+            0,
+            TransferSession(
+              id: session.sessionId,
+              direction: TransferDirection.receive,
+              mode: TransferMode.local,
+              peerName: session.senderName,
+              files: List<TransferFileItem>.from(session.files),
+              status: TransferStatus.completed,
+              createdAt: session.createdAt,
+            ),
+          );
+        }
+        notifyListeners();
+      };
+      try {
+        await server.start(port: 0);
+        _lanServer = server;
+        effectiveFingerprint ??= _lanIdentity!.fingerprintSha256;
+        _lanSessionsSub = server.watchSessions.listen((sessions) {
+          _incomingLanSessions
+            ..clear()
+            ..addAll(sessions);
+          notifyListeners();
+        });
+      } catch (e) {
+        _lastError = 'Could not bind local HTTPS listener: $e';
+      }
+    } else if (_lanIdentity != null) {
+      effectiveFingerprint ??= _lanIdentity!.fingerprintSha256;
+    }
+
     await _peersSub?.cancel();
     _peersSub = _localDiscovery.watchNearbyPeers().listen((peers) {
       _nearbyPeers
@@ -727,7 +790,7 @@ class AppState extends ChangeNotifier {
         alias: _deviceName,
         platformName: Platform.operatingSystem,
         advertisePort: localListenPort,
-        fingerprint: fingerprint,
+        fingerprint: effectiveFingerprint,
       );
     } catch (e) {
       _lastError = e.toString();
@@ -738,9 +801,102 @@ class AppState extends ChangeNotifier {
   Future<void> stopLocalDiscovery() async {
     await _peersSub?.cancel();
     _peersSub = null;
+    await _lanSessionsSub?.cancel();
+    _lanSessionsSub = null;
+    await _lanServer?.dispose();
+    _lanServer = null;
+    _incomingLanSessions.clear();
     await _localDiscovery.stopDiscovery();
     _nearbyPeers.clear();
     notifyListeners();
+  }
+
+  Future<void> acceptIncomingLanSession(String sessionId) async {
+    await _lanServer?.acceptSession(sessionId);
+    notifyListeners();
+  }
+
+  void rejectIncomingLanSession(String sessionId) {
+    _lanServer?.rejectSession(sessionId);
+    notifyListeners();
+  }
+
+  Future<bool> startLanUploadToSelectedPeer() async {
+    final peer = _selectedLanPeer;
+    final filesToSend =
+        _stagedSendFiles.where((f) => f.localPath != null).toList();
+    if (peer == null) {
+      _lastError = 'Select a nearby device first.';
+      notifyListeners();
+      return false;
+    }
+    if (filesToSend.isEmpty) {
+      _lastError = 'Pick at least one local file from disk before sending.';
+      notifyListeners();
+      return false;
+    }
+
+    _isBusy = true;
+    _lastError = null;
+    final cancelToken = TransferCancelToken();
+    final sessionId = 'lan_out_${DateTime.now().microsecondsSinceEpoch}';
+    _cancelTokens[sessionId] = cancelToken;
+
+    final activeSession = TransferSession(
+      id: sessionId,
+      direction: TransferDirection.send,
+      mode: TransferMode.local,
+      peerName: peer.displayName,
+      files: filesToSend,
+      status: TransferStatus.awaitingAcceptance,
+      createdAt: DateTime.now(),
+    );
+    _activeTransfers.insert(0, activeSession);
+    notifyListeners();
+
+    try {
+      await _lanClient.sendFilesToPeer(
+        peer: peer,
+        senderName: _deviceName,
+        files: filesToSend,
+        cancelToken: cancelToken,
+        onStatusChanged: (status) {
+          final idx = _activeTransfers.indexWhere((t) => t.id == sessionId);
+          if (idx != -1) {
+            _activeTransfers[idx] = _activeTransfers[idx].copyWith(status: status);
+            notifyListeners();
+          }
+        },
+        onFileProgress: (fileIdx, bytesSent) {
+          _updateActiveFileProgress(sessionId, fileIdx, bytesSent);
+        },
+      );
+
+      _activeTransfers.removeWhere((t) => t.id == sessionId);
+      _transferHistory.insert(
+        0,
+        activeSession.copyWith(status: TransferStatus.completed),
+      );
+      _stagedSendFiles.clear();
+      return true;
+    } catch (e) {
+      _activeTransfers.removeWhere((t) => t.id == sessionId);
+      _transferHistory.insert(
+        0,
+        activeSession.copyWith(
+          status: cancelToken.isCancelled
+              ? TransferStatus.cancelled
+              : TransferStatus.failed,
+          errorMessage: e.toString(),
+        ),
+      );
+      _lastError = e.toString();
+      return false;
+    } finally {
+      _cancelTokens.remove(sessionId);
+      _isBusy = false;
+      notifyListeners();
+    }
   }
 
   void selectLanPeer(DiscoveredPeer? peer) {

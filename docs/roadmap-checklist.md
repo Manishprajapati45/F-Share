@@ -47,9 +47,9 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Populate **Nearby Devices** screen with live peer availability and selection (`16/16` Flutter tests passing)
 
 ## Phase 9: Direct LAN File Transfer
-- [ ] Implement embedded local HTTPS server & peer certificate/PIN authentication
-- [ ] Implement incoming transfer approval prompt & direct LAN byte streaming
-- [ ] Implement Hybrid mode route recommendation (without silent fallback)
+- [x] Implement embedded local HTTPS server (`LocalLanServer`) & ECDSA X.509 certificate pinning (`LanTlsIdentity`, `LocalLanClient`)
+- [x] Implement incoming LAN transfer approval prompt, streaming SHA-256 verification, & zero-cloud-byte direct LAN transfers
+- [x] Implement Hybrid mode route recommendation without silent fallback (`19/19` Flutter tests passing)
 
 ## Phase 10: Security, Testing, and Deployment
 - [ ] Add rate limiting, MIME/signature checks, cleanup background worker, and Nginx TLS config

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/navigation/app_destinations.dart';
+import '../../core/models/transfer_models.dart';
 import '../../core/state/app_state.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
@@ -91,6 +92,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final inspected = widget.appState.inspectedIncomingTransfer;
+    final lanSessions = widget.appState.incomingLanSessions;
     final isBusy = widget.appState.isBusy;
 
     return ListView(
@@ -99,9 +101,72 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
         const SectionHeader(
           title: 'Receive Files',
           subtitle:
-              'Enter a 6-character code or paste a share link to preview before downloading.',
+              'Accept incoming LAN transfers or inspect a Cloud code/link before downloading.',
         ),
         const SizedBox(height: 20),
+        if (lanSessions.isNotEmpty) ...[
+          const SectionHeader(
+            title: 'Incoming Local Network Transfers',
+            subtitle: 'Direct LAN transfers require your explicit Accept.',
+          ),
+          const SizedBox(height: 12),
+          for (final lan in lanSessions) ...[
+            AppCard(
+              borderColor: scheme.primary.withValues(alpha: 0.4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'LAN Transfer from ${lan.senderName}',
+                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
+                      StatusBadge(
+                        label: lan.status.name,
+                        icon: Icons.wifi_tethering_rounded,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  for (final f in lan.files) ...[
+                    FileItemCard(
+                      file: f,
+                      showProgress:
+                          lan.status == TransferStatus.transferring,
+                      warnIfRisky: widget.appState.warnRiskyFileTypes,
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  if (lan.status == TransferStatus.awaitingAcceptance)
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => widget.appState
+                              .acceptIncomingLanSession(lan.sessionId),
+                          icon: const Icon(Icons.check_rounded),
+                          label: const Text('Accept LAN Transfer'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => widget.appState
+                              .rejectIncomingLanSession(lan.sessionId),
+                          icon: const Icon(Icons.close_rounded),
+                          label: const Text('Reject'),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+        ],
         AppCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

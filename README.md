@@ -13,7 +13,8 @@ A cross-platform file-sharing application supporting **Cloud/Server transfers** 
   - Phase 6 — Sharing Links, QR Codes & Transfer Codes (QR UI, rate-limited codes, scrypt passwords)
   - Phase 7 — Real-Time Transfer Progress (Authenticated WebSockets, byte-accurate progress, polling fallback)
   - Phase 8 — Local Device Discovery (mDNS/DNS-SD via Bonsoir + macOS/iOS/Android permissions)
-- **Next Phase:** Phase 9 — Direct LAN File Transfer (HTTPS over LAN + Hybrid Selection)
+  - Phase 9 — Direct LAN File Transfer (HTTPS over LAN, TLS fingerprint pinning, Hybrid route prompt)
+- **Next Phase:** Phase 10 — Security Hardening, Full Testing & Production Deployment
 - **Architecture Strategy:** Cloud-first MVP, followed by Nearby LAN discovery and direct encrypted LAN transfer, unified under a clean transfer engine.
 
 See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.

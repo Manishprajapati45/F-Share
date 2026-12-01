@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/navigation/app_destinations.dart';
 import '../../core/models/transfer_models.dart';
+import '../../core/services/transfer_engine.dart';
 import '../../core/state/app_state.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
@@ -48,12 +49,7 @@ class _SendScreenState extends State<SendScreen> {
     }
   }
 
-  Future<void> _startUpload() async {
-    if (_selectedRoute == TransferMode.local) {
-      widget.appState.navigateTo(AppRouteId.nearby.index);
-      return;
-    }
-
+  Future<void> _startCloudFlow() async {
     if (_requirePassword && _passwordController.text.trim().length < 4) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -83,12 +79,71 @@ class _SendScreenState extends State<SendScreen> {
     }
   }
 
+  Future<void> _startTransfer() async {
+    final peer = widget.appState.selectedLanPeer;
+    final recommended = recommendTransferMode(
+      userPreference: _selectedRoute,
+      peerReachableOnLan: peer != null,
+      cloudAvailable: true,
+    );
+
+    if (recommended == TransferMode.local) {
+      if (peer == null) {
+        widget.appState.navigateTo(AppRouteId.nearby.index);
+        return;
+      }
+      final ok = await widget.appState.startLanUploadToSelectedPeer();
+      if (!mounted) return;
+      if (ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Sent directly to ${peer.displayName} over LAN!'),
+          ),
+        );
+        widget.appState.navigateTo(AppRouteId.history.index);
+      } else {
+        // Never silently fall back to Cloud; ask user explicitly
+        final useCloud = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Direct LAN Transfer Unavailable'),
+            content: Text(
+              '${widget.appState.lastError ?? "Could not complete direct LAN transfer."}\n\nWould you like to send these files via Cloud Transfer instead?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Stay Local / Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Switch to Cloud'),
+              ),
+            ],
+          ),
+        );
+        if (useCloud == true && mounted) {
+          await _startCloudFlow();
+        }
+      }
+      return;
+    }
+
+    await _startCloudFlow();
+  }
+
   @override
   Widget build(BuildContext context) {
     final files = widget.appState.stagedSendFiles;
     final totalBytes = files.fold<int>(0, (sum, item) => sum + item.sizeBytes);
     final scheme = Theme.of(context).colorScheme;
     final isBusy = widget.appState.isBusy;
+    final peer = widget.appState.selectedLanPeer;
+    final recommended = recommendTransferMode(
+      userPreference: _selectedRoute,
+      peerReachableOnLan: peer != null,
+      cloudAvailable: true,
+    );
 
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -96,7 +151,7 @@ class _SendScreenState extends State<SendScreen> {
         SectionHeader(
           title: 'Send Files',
           subtitle:
-              'Pick files from your device and upload directly to private storage.',
+              'Pick files from your device and send directly over LAN or private Cloud.',
           trailing: FilledButton.icon(
             onPressed: isBusy ? null : _pickRealFiles,
             icon: const Icon(Icons.add_rounded),
@@ -140,40 +195,62 @@ class _SendScreenState extends State<SendScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                _routeExplanation(_selectedRoute),
+                _routeExplanation(_selectedRoute, peer),
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
               ),
-              const Divider(height: 24),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                value: _enableShortCode,
-                onChanged: (value) => setState(() => _enableShortCode = value),
-                title: const Text('Generate short 6-character transfer code'),
-                subtitle: const Text(
-                  'Short-lived rate-limited code for quick typing on another device.',
+              if (peer != null) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    StatusBadge(
+                      label: 'LAN Peer: ${peer.displayName}',
+                      icon: Icons.wifi_tethering_rounded,
+                    ),
+                    TextButton(
+                      onPressed: () => widget.appState.selectLanPeer(null),
+                      child: const Text('Clear Peer'),
+                    ),
+                  ],
                 ),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                value: _requirePassword,
-                onChanged: (value) => setState(() => _requirePassword = value),
-                title: const Text('Protect transfer with a password'),
-                subtitle: const Text(
-                  'Hides file names and blocks downloads until the recipient enters the password.',
-                ),
-              ),
-              if (_requirePassword) ...[
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _passwordController,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Transfer Password (min 4 characters)',
-                    prefixIcon: Icon(Icons.lock_outline_rounded),
+              ],
+              if (recommended == TransferMode.cloud) ...[
+                const Divider(height: 24),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _enableShortCode,
+                  onChanged: (value) =>
+                      setState(() => _enableShortCode = value),
+                  title: const Text('Generate short 6-character transfer code'),
+                  subtitle: const Text(
+                    'Short-lived rate-limited code for quick typing on another device.',
                   ),
                 ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _requirePassword,
+                  onChanged: (value) =>
+                      setState(() => _requirePassword = value),
+                  title: const Text('Protect transfer with a password'),
+                  subtitle: const Text(
+                    'Hides file names and blocks downloads until the recipient enters the password.',
+                  ),
+                ),
+                if (_requirePassword) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _passwordController,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Transfer Password (min 4 characters)',
+                      prefixIcon: Icon(Icons.lock_outline_rounded),
+                    ),
+                  ),
+                ],
               ],
             ],
           ),
@@ -197,7 +274,7 @@ class _SendScreenState extends State<SendScreen> {
             icon: Icons.folder_open_rounded,
             title: 'Your send queue is empty',
             description:
-                'Choose one or more files from your computer or phone to compute SHA-256 and upload via Cloud or Nearby LAN.',
+                'Choose one or more files from your computer or phone to compute SHA-256 and send via Cloud or Nearby LAN.',
             actionLabel: 'Pick Files',
             onAction: _pickRealFiles,
           )
@@ -217,19 +294,25 @@ class _SendScreenState extends State<SendScreen> {
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: isBusy ? null : _startUpload,
+                  onPressed: isBusy ? null : _startTransfer,
                   icon: isBusy
                       ? const SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.cloud_upload_rounded),
+                      : Icon(
+                          recommended == TransferMode.local
+                              ? Icons.wifi_tethering_rounded
+                              : Icons.cloud_upload_rounded,
+                        ),
                   label: Text(
                     isBusy
-                        ? 'Uploading...'
-                        : (_selectedRoute == TransferMode.local
-                            ? 'Choose Nearby Device'
+                        ? 'Transferring...'
+                        : (recommended == TransferMode.local
+                            ? (peer == null
+                                ? 'Choose Nearby Device'
+                                : 'Send Directly over LAN to ${peer.displayName}')
                             : 'Upload & Generate Share Link / QR'),
                   ),
                 ),
@@ -241,14 +324,17 @@ class _SendScreenState extends State<SendScreen> {
     );
   }
 
-  String _routeExplanation(TransferMode mode) {
+  String _routeExplanation(TransferMode mode, DiscoveredPeer? peer) {
     switch (mode) {
       case TransferMode.hybrid:
-        return 'Prefers direct LAN when a peer is nearby; uses Cloud when remote.';
+        if (peer != null) {
+          return 'Hybrid selected Direct LAN to ${peer.displayName} (zero cloud bytes). Will ask before switching to Cloud if unreachable.';
+        }
+        return 'Hybrid will use Cloud Transfer (no LAN peer selected). Select a peer in Nearby Devices for direct Wi-Fi transfer.';
       case TransferMode.cloud:
         return 'Streams directly to private S3/MinIO storage and generates an expiring link, QR code, and short code.';
       case TransferMode.local:
-        return 'Transfers directly over your local Wi-Fi/LAN without sending file bytes to any cloud server (Phase 8-9).';
+        return 'Transfers directly over encrypted LAN HTTPS without sending file bytes to any cloud server.';
     }
   }
 }
