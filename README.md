@@ -11,7 +11,8 @@ A cross-platform file-sharing application supporting **Cloud/Server transfers** 
   - Phase 4 — PostgreSQL Database & Models (Alembic migration applied; `pytest`: 10/10 passing)
   - Phase 5 — Cloud File Upload & Download (MinIO private S3 + multipart + streaming SHA-256)
   - Phase 6 — Sharing Links, QR Codes & Transfer Codes (QR UI, rate-limited codes, scrypt passwords)
-- **Next Phase:** Phase 7 — Real-Time Transfer Progress (WebSockets + Polling Fallback)
+  - Phase 7 — Real-Time Transfer Progress (Authenticated WebSockets, byte-accurate progress, polling fallback)
+- **Next Phase:** Phase 8 — Local Device Discovery (mDNS / DNS-SD)
 - **Architecture Strategy:** Cloud-first MVP, followed by Nearby LAN discovery and direct encrypted LAN transfer, unified under a clean transfer engine.
 
 See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.

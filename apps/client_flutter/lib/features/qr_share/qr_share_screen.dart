@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/navigation/app_destinations.dart';
+import '../../core/services/transfer_realtime_client.dart';
 import '../../core/state/app_state.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
@@ -127,6 +128,27 @@ class QrShareScreen extends StatelessWidget {
                           '${latest.files.length} file(s) • ${formatBytes(latest.totalBytes)}',
                       icon: Icons.folder_zip_outlined,
                     ),
+                    StatusBadge(
+                      label: switch (appState.realtimeMode) {
+                        RealtimeTransportMode.websocket => 'Live: WebSocket',
+                        RealtimeTransportMode.polling => 'Live: Polling Fallback',
+                        RealtimeTransportMode.disconnected => 'Live: Offline',
+                      },
+                      icon: appState.realtimeMode ==
+                              RealtimeTransportMode.websocket
+                          ? Icons.bolt_rounded
+                          : Icons.sync_rounded,
+                      color: appState.realtimeMode ==
+                              RealtimeTransportMode.disconnected
+                          ? scheme.outline
+                          : scheme.primary,
+                    ),
+                    if (appState.liveStatusSummary != null)
+                      StatusBadge(
+                        label: 'Status: ${appState.liveStatusSummary}',
+                        icon: Icons.notifications_active_outlined,
+                        color: scheme.secondary,
+                      ),
                     if (latest.requiresPassword)
                       StatusBadge(
                         label: 'Password Protected',

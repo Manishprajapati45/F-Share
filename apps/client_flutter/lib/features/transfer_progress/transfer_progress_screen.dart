@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/navigation/app_destinations.dart';
+import '../../core/services/transfer_realtime_client.dart';
 import '../../core/state/app_state.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
@@ -13,16 +14,52 @@ class TransferProgressScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final active = appState.activeTransfers;
+    final scheme = Theme.of(context).colorScheme;
 
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        const SectionHeader(
+        SectionHeader(
           title: 'Transfer Progress',
           subtitle:
               'Real-time byte-accurate upload/download progress and SHA-256 verification.',
+          trailing: StatusBadge(
+            label: switch (appState.realtimeMode) {
+              RealtimeTransportMode.websocket => 'WebSocket Live',
+              RealtimeTransportMode.polling => 'Polling Fallback',
+              RealtimeTransportMode.disconnected => 'Idle',
+            },
+            icon: Icons.sensors_rounded,
+            color: appState.realtimeMode == RealtimeTransportMode.disconnected
+                ? scheme.outline
+                : scheme.primary,
+          ),
         ),
         const SizedBox(height: 20),
+        if (appState.livePeerProgress != null && active.isEmpty) ...[
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Peer Transfer Update: ${appState.liveStatusSummary ?? ""}',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: appState.livePeerProgress!.clamp(0.0, 1.0),
+                    minHeight: 8,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (active.isEmpty)
           EmptyStateCard(
             icon: Icons.sync_rounded,

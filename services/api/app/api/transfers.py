@@ -1,11 +1,23 @@
+import asyncio
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Request, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import extract_bearer_token, get_storage
 from app.core.config import Settings, get_settings
+from app.core.errors import AppError
 from app.core.filename_utils import is_risky_filename
 from app.core.rate_limit import rate_limiter
 from app.db.session import get_db
@@ -22,9 +34,12 @@ from app.schemas.transfers import (
     TransferDetailsResponse,
     TransferEventSummary,
     TransferFileSummary,
+    TransferProgressReportRequest,
+    TransferProgressReportResponse,
     TransferRevokeResponse,
 )
 from app.services.device_service import authenticate_device
+from app.services.realtime_hub import realtime_hub
 from app.services.storage_service import StoragePort
 from app.services.transfer_service import (
     authorize_downloads,
@@ -32,6 +47,7 @@ from app.services.transfer_service import (
     complete_transfer_upload,
     create_transfer_session,
     register_transfer_files,
+    report_transfer_progress,
     resolve_short_code_session,
     respond_to_transfer,
     revoke_transfer_session,
@@ -311,3 +327,118 @@ def delete_transfer(
         transfer_id=transfer.id,
         status=transfer.status,
     )
+
+
+@router.post(
+    "/{transfer_id}/progress",
+    response_model=TransferProgressReportResponse,
+    summary="Report real client-measured transfer byte progress",
+)
+def post_transfer_progress(
+    transfer_id: uuid.UUID,
+    payload: TransferProgressReportRequest,
+    token: Annotated[str, Depends(extract_bearer_token)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TransferProgressReportResponse:
+    transfer, progress = report_transfer_progress(db, settings, transfer_id, token, payload)
+    clamped = min(payload.bytes_transferred, payload.total_bytes)
+    return TransferProgressReportResponse(
+        transfer_id=transfer.id,
+        phase=payload.phase,
+        bytes_transferred=clamped,
+        total_bytes=payload.total_bytes,
+        progress=progress,
+    )
+
+
+def _extract_ws_token(websocket: WebSocket, query_token: str | None) -> str | None:
+    auth_header = websocket.headers.get("authorization")
+    if auth_header:
+        parts = auth_header.split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+    header_token = websocket.headers.get("x-transfer-token")
+    if header_token and header_token.strip():
+        return header_token.strip()
+    if query_token and query_token.strip():
+        return query_token.strip()
+    return None
+
+
+@router.websocket("/{transfer_id}/events")
+async def transfer_events_ws(
+    websocket: WebSocket,
+    transfer_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    token: Annotated[str | None, Query()] = None,
+) -> None:
+    """Authenticated WebSocket streaming live transfer status & byte-progress events."""
+    raw_token = _extract_ws_token(websocket, token)
+    if not raw_token:
+        await websocket.close(code=4401, reason="Authorization required")
+        return
+
+    try:
+        transfer, role = authorize_transfer_access(db, settings, transfer_id, raw_token)
+    except AppError as exc:
+        close_code = 4410 if exc.status_code == status.HTTP_410_GONE else 4401
+        await websocket.close(code=close_code, reason=exc.code)
+        return
+
+    await websocket.accept()
+    subscription = realtime_hub.subscribe(transfer.id)
+
+    try:
+        await websocket.send_json(
+            {
+                "type": "transfer.snapshot",
+                "transfer_id": str(transfer.id),
+                "timestamp": datetime.now(UTC).isoformat(),
+                "data": {
+                    "role": role,
+                    "status": transfer.status,
+                    "download_count": transfer.download_count,
+                    "max_downloads": transfer.max_downloads,
+                    "file_count": len(transfer.files),
+                },
+            }
+        )
+
+        _, queue = subscription
+
+        async def _forward_events() -> None:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event)
+
+        async def _read_client_frames() -> None:
+            while True:
+                msg = await websocket.receive_text()
+                if msg.strip().lower() == "ping":
+                    await websocket.send_json(
+                        {
+                            "type": "transfer.pong",
+                            "transfer_id": str(transfer.id),
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "data": {},
+                        }
+                    )
+
+        forward_task = asyncio.create_task(_forward_events())
+        reader_task = asyncio.create_task(_read_client_frames())
+        done, pending = await asyncio.wait(
+            {forward_task, reader_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in done:
+            exc = task.exception()
+            if exc is not None and not isinstance(exc, WebSocketDisconnect):
+                raise exc
+    except WebSocketDisconnect:
+        pass
+    finally:
+        realtime_hub.unsubscribe(transfer.id, subscription)

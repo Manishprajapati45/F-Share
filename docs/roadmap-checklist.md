@@ -37,9 +37,9 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Add optional scrypt password protection, brute-force lockout, short-code expiry, and download-count limits (15/15 Pytest, 11/11 Flutter tests)
 
 ## Phase 7: Real-Time Transfer Progress
-- [ ] Implement authenticated WebSocket endpoint (`WS /api/v1/transfers/{id}/events`)
-- [ ] Stream real-time byte-accurate upload/download progress & recipient status updates
-- [ ] Add polling fallback for restricted networks
+- [x] Implement authenticated WebSocket endpoint (`WS /api/v1/transfers/{id}/events`) and pub/sub hub
+- [x] Stream real-time byte-accurate upload/download progress (`POST /api/v1/transfers/{id}/progress`) & recipient status updates
+- [x] Add Flutter `TransferRealtimeClient` with automatic HTTP polling fallback (`17/17` Pytest, `13/13` Flutter tests passing)
 
 ## Phase 8: Local Device Discovery
 - [ ] Implement mDNS / DNS-SD advertisement and discovery per target OS

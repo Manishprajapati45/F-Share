@@ -560,6 +560,31 @@ class CloudApiClient {
     _decodeJsonOrThrow(resp);
   }
 
+  Future<void> reportProgress({
+    required String transferId,
+    required String token,
+    required String phase,
+    required int bytesTransferred,
+    required int totalBytes,
+    String? fileId,
+  }) async {
+    if (totalBytes <= 0) return;
+    final resp = await _client.post(
+      _uri('/api/v1/transfers/$transferId/progress'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'phase': phase,
+        'bytes_transferred': bytesTransferred,
+        'total_bytes': totalBytes,
+        'file_id': ?fileId,
+      }),
+    );
+    _decodeJsonOrThrow(resp);
+  }
+
   TransferSession _sessionFromDetailsJson(
     Map<String, dynamic> data, {
     required TransferDirection direction,

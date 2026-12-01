@@ -154,3 +154,18 @@ class DownloadAuthorizationResponse(BaseModel):
 class TransferRevokeResponse(BaseModel):
     transfer_id: uuid.UUID
     status: str
+
+
+class TransferProgressReportRequest(BaseModel):
+    phase: Literal["uploading", "downloading", "verifying"]
+    bytes_transferred: int = Field(ge=0)
+    total_bytes: int = Field(ge=1)
+    file_id: uuid.UUID | None = None
+
+
+class TransferProgressReportResponse(BaseModel):
+    transfer_id: uuid.UUID
+    phase: str
+    bytes_transferred: int
+    total_bytes: int
+    progress: float

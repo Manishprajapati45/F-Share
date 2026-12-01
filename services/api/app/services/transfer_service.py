@@ -28,7 +28,9 @@ from app.schemas.transfers import (
     RegisteredFileInstruction,
     RegisterFilesRequest,
     TransferCreateRequest,
+    TransferProgressReportRequest,
 )
+from app.services.realtime_hub import realtime_hub
 from app.services.storage_service import StoragePort
 
 
@@ -302,6 +304,15 @@ def register_transfer_files(
     )
     db.commit()
     db.refresh(transfer)
+    realtime_hub.publish(
+        transfer.id,
+        event_type="transfer.status",
+        payload={
+            "status": transfer.status,
+            "event": "file_registered",
+            "file_count": len(instructions),
+        },
+    )
     return transfer, instructions
 
 
@@ -375,6 +386,15 @@ def complete_transfer_upload(
     )
     db.commit()
     db.refresh(transfer)
+    realtime_hub.publish(
+        transfer.id,
+        event_type="transfer.status",
+        payload={
+            "status": transfer.status,
+            "event": "upload_completed",
+            "file_count": len(transfer.files),
+        },
+    )
     return transfer
 
 
@@ -523,6 +543,11 @@ def respond_to_transfer(
     )
     db.commit()
     db.refresh(transfer)
+    realtime_hub.publish(
+        transfer.id,
+        event_type="transfer.status",
+        payload={"status": transfer.status, "event": decision},
+    )
     return transfer
 
 
@@ -592,6 +617,16 @@ def authorize_downloads(
     )
     db.commit()
     db.refresh(transfer)
+    realtime_hub.publish(
+        transfer.id,
+        event_type="transfer.status",
+        payload={
+            "status": transfer.status,
+            "event": "download_authorized",
+            "download_count": transfer.download_count,
+            "max_downloads": transfer.max_downloads,
+        },
+    )
     return transfer, files_auth
 
 
@@ -625,4 +660,48 @@ def revoke_transfer_session(
     )
     db.commit()
     db.refresh(transfer)
+    realtime_hub.publish(
+        transfer.id,
+        event_type="transfer.status",
+        payload={"status": transfer.status, "event": "revoked"},
+    )
     return transfer
+
+
+def report_transfer_progress(
+    db: Session,
+    settings: Settings,
+    transfer_id: uuid.UUID,
+    raw_token: str,
+    payload: TransferProgressReportRequest,
+) -> tuple[Transfer, float]:
+    """Validate and broadcast actual client-measured byte progress (never fabricated)."""
+    transfer, role = authorize_transfer_access(db, settings, transfer_id, raw_token)
+    if payload.phase == "uploading" and role != "sender":
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="sender_authorization_required",
+            message="Only the sender may report upload byte progress.",
+        )
+    if payload.phase in {"downloading", "verifying"} and role != "recipient":
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="recipient_authorization_required",
+            message="Only the recipient may report download byte progress.",
+        )
+
+    clamped_bytes = min(payload.bytes_transferred, payload.total_bytes)
+    progress = round(clamped_bytes / payload.total_bytes, 4)
+
+    realtime_hub.publish(
+        transfer.id,
+        event_type="transfer.progress",
+        payload={
+            "phase": payload.phase,
+            "bytes_transferred": clamped_bytes,
+            "total_bytes": payload.total_bytes,
+            "progress": progress,
+            "file_id": str(payload.file_id) if payload.file_id else None,
+        },
+    )
+    return transfer, progress

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -5,15 +6,22 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/transfer_models.dart';
 import '../services/cloud_api_client.dart';
+import '../services/transfer_realtime_client.dart';
 import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
 
 class AppState extends ChangeNotifier {
-  AppState({CloudApiClient? cloudClient})
-      : _cloudClient =
-            cloudClient ?? CloudApiClient(baseUrl: 'http://localhost:8000');
+  AppState({
+    CloudApiClient? cloudClient,
+    TransferRealtimeClient? realtimeClient,
+  })  : _cloudClient =
+            cloudClient ?? CloudApiClient(baseUrl: 'http://localhost:8000') {
+    _realtimeClient =
+        realtimeClient ?? TransferRealtimeClient(apiClient: _cloudClient);
+  }
 
   final CloudApiClient _cloudClient;
+  late final TransferRealtimeClient _realtimeClient;
 
   ThemeMode _themeMode = ThemeMode.system;
   TransferMode _defaultMode = TransferMode.hybrid;
@@ -33,6 +41,11 @@ class AppState extends ChangeNotifier {
   TransferSession? _inspectedIncomingTransfer;
   String? _incomingPassword;
   String? _lastSavedDirectory;
+
+  RealtimeTransportMode _realtimeMode = RealtimeTransportMode.disconnected;
+  String? _liveStatusSummary;
+  double? _livePeerProgress;
+  DateTime _lastProgressReportAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   final List<TransferFileItem> _stagedSendFiles = [];
   final List<TransferSession> _activeTransfers = [];
@@ -58,6 +71,9 @@ class AppState extends ChangeNotifier {
   TransferSession? get latestCompletedShare => _latestCompletedShare;
   TransferSession? get inspectedIncomingTransfer => _inspectedIncomingTransfer;
   String? get lastSavedDirectory => _lastSavedDirectory;
+  RealtimeTransportMode get realtimeMode => _realtimeMode;
+  String? get liveStatusSummary => _liveStatusSummary;
+  double? get livePeerProgress => _livePeerProgress;
 
   List<TransferFileItem> get stagedSendFiles =>
       List.unmodifiable(_stagedSendFiles);
@@ -255,9 +271,22 @@ class AppState extends ChangeNotifier {
           cancelToken: cancelToken,
           onProgress: (bytesSent) {
             _updateActiveFileProgress(session!.id, i, bytesSent);
+            _maybeReportRemoteProgress(
+              transferId: session.id,
+              token: session.senderToken!,
+              phase: 'uploading',
+              fileId: inst.fileId,
+            );
           },
         );
         _updateActiveFileProgress(session.id, i, localItem.sizeBytes);
+        _maybeReportRemoteProgress(
+          transferId: session.id,
+          token: session.senderToken!,
+          phase: 'uploading',
+          fileId: inst.fileId,
+          force: true,
+        );
         completionInputs.add((
           fileId: inst.fileId,
           sha256: localItem.sha256,
@@ -283,6 +312,7 @@ class AppState extends ChangeNotifier {
       _transferHistory.insert(0, finalShare);
       _latestCompletedShare = finalShare;
       _stagedSendFiles.clear();
+      _subscribeToShareEvents(finalShare.id, finalShare.senderToken!);
       return finalShare;
     } catch (e) {
       if (session != null) {
@@ -505,9 +535,22 @@ class AppState extends ChangeNotifier {
           cancelToken: cancelToken,
           onProgress: (received) {
             _updateActiveFileProgress(incoming.id, i, received);
+            _maybeReportRemoteProgress(
+              transferId: incoming.id,
+              token: incoming.recipientToken!,
+              phase: 'downloading',
+              fileId: af.fileId,
+            );
           },
         );
         _updateActiveFileProgress(incoming.id, i, af.sizeBytes);
+        _maybeReportRemoteProgress(
+          transferId: incoming.id,
+          token: incoming.recipientToken!,
+          phase: 'downloading',
+          fileId: af.fileId,
+          force: true,
+        );
         savedFiles.add(
           TransferFileItem(
             id: af.fileId,
@@ -585,5 +628,73 @@ class AppState extends ChangeNotifier {
     );
     await target.create(recursive: true);
     return target.path;
+  }
+
+  void _subscribeToShareEvents(String transferId, String token) {
+    _liveStatusSummary = 'Waiting for recipient';
+    _livePeerProgress = null;
+    unawaited(
+      _realtimeClient.connect(
+        transferId: transferId,
+        token: token,
+        onModeChanged: (mode) {
+          _realtimeMode = mode;
+          notifyListeners();
+        },
+        onEvent: (event) {
+          if (event.type == 'transfer.progress' && event.progress != null) {
+            _livePeerProgress = event.progress;
+            _liveStatusSummary =
+                '${event.phase ?? "transferring"}: ${(event.progress! * 100).round()}%';
+          } else if (event.event != null || event.status != null) {
+            _liveStatusSummary =
+                event.event ?? event.status ?? _liveStatusSummary;
+            if (event.status == 'rejected' || event.status == 'revoked') {
+              unawaited(_realtimeClient.disconnect());
+            }
+          }
+          notifyListeners();
+        },
+      ),
+    );
+  }
+
+  void _maybeReportRemoteProgress({
+    required String transferId,
+    required String token,
+    required String phase,
+    String? fileId,
+    bool force = false,
+  }) {
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastProgressReportAt).inMilliseconds < 250) {
+      return;
+    }
+    _lastProgressReportAt = now;
+
+    final idx = _activeTransfers.indexWhere((t) => t.id == transferId);
+    if (idx == -1) return;
+    final session = _activeTransfers[idx];
+    if (session.totalBytes <= 0) return;
+
+    unawaited(
+      _cloudClient
+          .reportProgress(
+            transferId: transferId,
+            token: token,
+            phase: phase,
+            bytesTransferred: session.transferredBytes,
+            totalBytes: session.totalBytes,
+            fileId: fileId,
+          )
+          .catchError((_) {}),
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_realtimeClient.dispose());
+    super.dispose();
   }
 }
