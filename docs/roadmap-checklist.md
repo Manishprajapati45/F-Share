@@ -26,10 +26,10 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Implement device registration, transfer creation, authorized lookup, expiry, and revocation endpoints + tests (10/10 Pytest passing)
 
 ## Phase 5: Cloud File Upload and Download
-- [ ] Integrate MinIO / S3-compatible private bucket client
-- [ ] Implement presigned / multipart / resumable upload & download authorization
-- [ ] Implement client streaming upload/download & SHA-256 verification
-- [ ] Add end-to-end transfer tests (including large file streaming)
+- [x] Integrate MinIO / S3-compatible private bucket client (`cgr.dev/chainguard/minio` + `boto3` s3v4 path-style)
+- [x] Implement presigned single-PUT & multipart resumable upload + scoped download authorization endpoints
+- [x] Implement Flutter streaming upload/download (`http.StreamedRequest`) & chunked SHA-256 verification
+- [x] Add end-to-end transfer tests (12/12 Pytest, 11/11 Flutter tests, and live MinIO + PostgreSQL roundtrip)
 
 ## Phase 6: Sharing Links, QR Codes, and Transfer Codes
 - [ ] Generate unguessable share links, QR code UI, and rate-limited short transfer codes

@@ -26,6 +26,57 @@ class TransferCreateResponse(BaseModel):
     recipient_token: str
 
 
+class RegisterFileItemRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size_bytes: int = Field(ge=1)
+    mime_type: str = Field(default="application/octet-stream", min_length=1, max_length=255)
+    sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    prefer_multipart: bool = False
+
+
+class RegisterFilesRequest(BaseModel):
+    files: list[RegisterFileItemRequest] = Field(min_length=1, max_length=25)
+
+
+class MultipartPartResponse(BaseModel):
+    part_number: int
+    upload_url: str
+
+
+class RegisteredFileInstruction(BaseModel):
+    file_id: uuid.UUID
+    original_name: str
+    size_bytes: int
+    mime_type: str
+    strategy: Literal["single_put", "multipart"]
+    upload_url: str | None = None
+    upload_id: str | None = None
+    part_size_bytes: int | None = None
+    parts: list[MultipartPartResponse] | None = None
+
+
+class RegisterFilesResponse(BaseModel):
+    transfer_id: uuid.UUID
+    status: str
+    expires_in_seconds: int
+    files: list[RegisteredFileInstruction]
+
+
+class CompletedPartInput(BaseModel):
+    part_number: int = Field(ge=1)
+    etag: str = Field(min_length=1, max_length=255)
+
+
+class CompleteFileInput(BaseModel):
+    file_id: uuid.UUID
+    sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    parts: list[CompletedPartInput] | None = None
+
+
+class CompleteTransferRequest(BaseModel):
+    files: list[CompleteFileInput] = Field(default_factory=list)
+
+
 class TransferFileSummary(BaseModel):
     file_id: uuid.UUID
     original_name: str
@@ -33,6 +84,7 @@ class TransferFileSummary(BaseModel):
     mime_type: str
     sha256: str | None
     upload_status: str
+    is_risky: bool = False
 
 
 class TransferEventSummary(BaseModel):
@@ -53,6 +105,28 @@ class TransferDetailsResponse(BaseModel):
     created_at: datetime
     files: list[TransferFileSummary]
     events: list[TransferEventSummary]
+
+
+class TransferDecisionResponse(BaseModel):
+    transfer_id: uuid.UUID
+    status: str
+
+
+class DownloadFileAuthorization(BaseModel):
+    file_id: uuid.UUID
+    original_name: str
+    size_bytes: int
+    mime_type: str
+    sha256: str | None
+    is_risky: bool
+    download_url: str
+
+
+class DownloadAuthorizationResponse(BaseModel):
+    transfer_id: uuid.UUID
+    expires_in_seconds: int
+    downloads_remaining: int
+    files: list[DownloadFileAuthorization]
 
 
 class TransferRevokeResponse(BaseModel):

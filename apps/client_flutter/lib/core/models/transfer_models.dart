@@ -33,6 +33,7 @@ class TransferFileItem {
     this.sha256,
     this.bytesTransferred = 0,
     this.localPath,
+    this.isRisky = false,
   });
 
   final String id;
@@ -42,6 +43,7 @@ class TransferFileItem {
   final String? sha256;
   final int bytesTransferred;
   final String? localPath;
+  final bool isRisky;
 
   double get progress {
     if (sizeBytes <= 0) return 0;
@@ -49,18 +51,21 @@ class TransferFileItem {
   }
 
   TransferFileItem copyWith({
+    String? id,
     int? bytesTransferred,
     String? sha256,
     String? localPath,
+    bool? isRisky,
   }) {
     return TransferFileItem(
-      id: id,
+      id: id ?? this.id,
       name: name,
       sizeBytes: sizeBytes,
       mimeType: mimeType,
       sha256: sha256 ?? this.sha256,
       bytesTransferred: bytesTransferred ?? this.bytesTransferred,
       localPath: localPath ?? this.localPath,
+      isRisky: isRisky ?? this.isRisky,
     );
   }
 }
@@ -78,6 +83,10 @@ class TransferSession {
     this.expiresAt,
     this.shareUrl,
     this.shortCode,
+    this.senderToken,
+    this.recipientToken,
+    this.maxDownloads = 5,
+    this.downloadCount = 0,
     this.requiresPassword = false,
     this.errorMessage,
   });
@@ -92,8 +101,40 @@ class TransferSession {
   final DateTime? expiresAt;
   final String? shareUrl;
   final String? shortCode;
+  final String? senderToken;
+  final String? recipientToken;
+  final int maxDownloads;
+  final int downloadCount;
   final bool requiresPassword;
   final String? errorMessage;
+
+  TransferSession copyWith({
+    List<TransferFileItem>? files,
+    TransferStatus? status,
+    String? shareUrl,
+    String? shortCode,
+    int? downloadCount,
+    String? errorMessage,
+  }) {
+    return TransferSession(
+      id: id,
+      direction: direction,
+      mode: mode,
+      peerName: peerName,
+      files: files ?? this.files,
+      status: status ?? this.status,
+      createdAt: createdAt,
+      expiresAt: expiresAt,
+      shareUrl: shareUrl ?? this.shareUrl,
+      shortCode: shortCode ?? this.shortCode,
+      senderToken: senderToken,
+      recipientToken: recipientToken,
+      maxDownloads: maxDownloads,
+      downloadCount: downloadCount ?? this.downloadCount,
+      requiresPassword: requiresPassword,
+      errorMessage: errorMessage ?? this.errorMessage,
+    );
+  }
 
   int get totalBytes =>
       files.fold(0, (sum, item) => sum + item.sizeBytes);

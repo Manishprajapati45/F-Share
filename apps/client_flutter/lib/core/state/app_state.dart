@@ -1,9 +1,20 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../models/transfer_models.dart';
+import '../services/cloud_api_client.dart';
+import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
 
 class AppState extends ChangeNotifier {
+  AppState({CloudApiClient? cloudClient})
+      : _cloudClient =
+            cloudClient ?? CloudApiClient(baseUrl: 'http://localhost:8000');
+
+  final CloudApiClient _cloudClient;
+
   ThemeMode _themeMode = ThemeMode.system;
   TransferMode _defaultMode = TransferMode.hybrid;
   String _deviceName = 'My Device';
@@ -14,11 +25,20 @@ class AppState extends ChangeNotifier {
   int _maxDownloads = 5;
   int _selectedDestinationIndex = 0;
 
+  bool _isCloudBackendConnected = false;
+  bool _isBusy = false;
+  String? _lastError;
+
+  TransferSession? _latestCompletedShare;
+  TransferSession? _inspectedIncomingTransfer;
+  String? _lastSavedDirectory;
+
   final List<TransferFileItem> _stagedSendFiles = [];
   final List<TransferSession> _activeTransfers = [];
   final List<TransferSession> _transferHistory = [];
   final List<DiscoveredPeer> _nearbyPeers = [];
   final List<DiscoveredPeer> _savedDevices = [];
+  final Map<String, TransferCancelToken> _cancelTokens = {};
 
   // Getters
   ThemeMode get themeMode => _themeMode;
@@ -30,6 +50,13 @@ class AppState extends ChangeNotifier {
   int get cloudExpiryHours => _cloudExpiryHours;
   int get maxDownloads => _maxDownloads;
   int get selectedDestinationIndex => _selectedDestinationIndex;
+  bool get isCloudBackendConnected => _isCloudBackendConnected;
+  bool get isLocalDiscoveryActive => false;
+  bool get isBusy => _isBusy;
+  String? get lastError => _lastError;
+  TransferSession? get latestCompletedShare => _latestCompletedShare;
+  TransferSession? get inspectedIncomingTransfer => _inspectedIncomingTransfer;
+  String? get lastSavedDirectory => _lastSavedDirectory;
 
   List<TransferFileItem> get stagedSendFiles =>
       List.unmodifiable(_stagedSendFiles);
@@ -40,9 +67,11 @@ class AppState extends ChangeNotifier {
   List<DiscoveredPeer> get nearbyPeers => List.unmodifiable(_nearbyPeers);
   List<DiscoveredPeer> get savedDevices => List.unmodifiable(_savedDevices);
 
-  /// Backend & LAN engines are intentionally marked disconnected until Phases 5-9.
-  bool get isCloudBackendConnected => false;
-  bool get isLocalDiscoveryActive => false;
+  void clearError() {
+    if (_lastError == null) return;
+    _lastError = null;
+    notifyListeners();
+  }
 
   void navigateTo(int index) {
     if (index == _selectedDestinationIndex) return;
@@ -73,6 +102,7 @@ class AppState extends ChangeNotifier {
     final trimmed = url.trim();
     if (trimmed.isEmpty || trimmed == _backendUrl) return;
     _backendUrl = trimmed;
+    _cloudClient.updateBaseUrl(trimmed);
     notifyListeners();
   }
 
@@ -100,10 +130,18 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> refreshBackendHealth() async {
+    final ok = await _cloudClient.checkHealth();
+    _isCloudBackendConnected = ok;
+    notifyListeners();
+    return ok;
+  }
+
   void stageFile({
     required String name,
     required int sizeBytes,
     String mimeType = 'application/octet-stream',
+    String? localPath,
   }) {
     final safeName = sanitizeFileName(name);
     _stagedSendFiles.add(
@@ -112,6 +150,8 @@ class AppState extends ChangeNotifier {
         name: safeName,
         sizeBytes: sizeBytes,
         mimeType: mimeType,
+        localPath: localPath,
+        isRisky: isRiskyFileName(safeName),
       ),
     );
     notifyListeners();
@@ -134,5 +174,320 @@ class AppState extends ChangeNotifier {
     final current = _savedDevices[index];
     _savedDevices[index] = current.copyWith(isTrusted: !current.isTrusted);
     notifyListeners();
+  }
+
+  void cancelActiveTransfer(String transferId) {
+    _cancelTokens[transferId]?.cancel();
+  }
+
+  /// Uploads all staged files (that have local paths) directly to S3/MinIO via FastAPI auth.
+  Future<TransferSession?> startCloudUpload() async {
+    final filesToSend =
+        _stagedSendFiles.where((f) => f.localPath != null).toList();
+    if (filesToSend.isEmpty) {
+      _lastError =
+          'Select at least one local file from disk before uploading to Cloud.';
+      notifyListeners();
+      return null;
+    }
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+
+    TransferSession? session;
+    final cancelToken = TransferCancelToken();
+
+    try {
+      // 1. Stream-compute SHA-256 digests without buffering files in RAM
+      final hashedFiles = <TransferFileItem>[];
+      for (final item in filesToSend) {
+        final digest = await computeFileSha256(item.localPath!);
+        hashedFiles.add(item.copyWith(sha256: digest));
+      }
+
+      // 2. Create session on FastAPI
+      session = await _cloudClient.createTransfer(
+        senderLabel: _deviceName,
+        mode: _defaultMode == TransferMode.hybrid
+            ? TransferMode.hybrid
+            : TransferMode.cloud,
+        ttlHours: _cloudExpiryHours,
+        maxDownloads: _maxDownloads,
+      );
+      _isCloudBackendConnected = true;
+      _cancelTokens[session.id] = cancelToken;
+
+      final activeEntry = session.copyWith(
+        files: hashedFiles,
+        status: TransferStatus.transferring,
+      );
+      _activeTransfers.insert(0, activeEntry);
+      notifyListeners();
+
+      // 3. Request scoped upload instructions
+      final instructions = await _cloudClient.registerFiles(
+        transferId: session.id,
+        senderToken: session.senderToken!,
+        files: hashedFiles,
+      );
+
+      // 4. Upload bytes directly to MinIO/S3
+      final completionInputs = <({
+        String fileId,
+        String? sha256,
+        List<({int partNumber, String etag})> parts,
+      })>[];
+
+      for (var i = 0; i < instructions.length; i++) {
+        final inst = instructions[i];
+        final localItem = hashedFiles[i];
+        final parts = await _cloudClient.uploadFileDirect(
+          instruction: inst,
+          filePath: localItem.localPath!,
+          contentType: localItem.mimeType,
+          cancelToken: cancelToken,
+          onProgress: (bytesSent) {
+            _updateActiveFileProgress(session!.id, i, bytesSent);
+          },
+        );
+        _updateActiveFileProgress(session.id, i, localItem.sizeBytes);
+        completionInputs.add((
+          fileId: inst.fileId,
+          sha256: localItem.sha256,
+          parts: parts,
+        ));
+      }
+
+      // 5. Finalize upload (FastAPI verifies object existence & byte length in MinIO)
+      final completed = await _cloudClient.completeTransfer(
+        transferId: session.id,
+        senderToken: session.senderToken!,
+        files: completionInputs,
+      );
+      final finalShare = completed.copyWith(
+        status: TransferStatus.completed,
+        shareUrl: session.shareUrl,
+      );
+
+      _activeTransfers.removeWhere((t) => t.id == session!.id);
+      _transferHistory.insert(0, finalShare);
+      _latestCompletedShare = finalShare;
+      _stagedSendFiles.clear();
+      return finalShare;
+    } catch (e) {
+      if (session != null) {
+        _activeTransfers.removeWhere((t) => t.id == session!.id);
+        _transferHistory.insert(
+          0,
+          session.copyWith(
+            files: filesToSend,
+            status: cancelToken.isCancelled
+                ? TransferStatus.cancelled
+                : TransferStatus.failed,
+            errorMessage: e.toString(),
+          ),
+        );
+      }
+      _lastError = e.toString();
+      return null;
+    } finally {
+      if (session != null) {
+        _cancelTokens.remove(session.id);
+      }
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Fetches transfer metadata for recipient inspection before accepting.
+  Future<TransferSession?> inspectIncomingTransfer({
+    required String transferId,
+    required String token,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final session = await _cloudClient.inspectTransfer(
+        transferId: transferId,
+        token: token,
+      );
+      _isCloudBackendConnected = true;
+      _inspectedIncomingTransfer = session;
+      return session;
+    } catch (e) {
+      _lastError = e.toString();
+      _inspectedIncomingTransfer = null;
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> rejectIncomingTransfer() async {
+    final incoming = _inspectedIncomingTransfer;
+    if (incoming == null || incoming.recipientToken == null) return false;
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      await _cloudClient.rejectTransfer(
+        transferId: incoming.id,
+        recipientToken: incoming.recipientToken!,
+      );
+      _transferHistory.insert(
+        0,
+        incoming.copyWith(status: TransferStatus.rejected),
+      );
+      _inspectedIncomingTransfer = null;
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Explicitly accepts the incoming transfer, streams files directly from MinIO/S3,
+  /// and verifies SHA-256 integrity before marking complete.
+  Future<bool> acceptAndDownloadIncomingTransfer({
+    String? customSaveDirectory,
+  }) async {
+    final incoming = _inspectedIncomingTransfer;
+    if (incoming == null || incoming.recipientToken == null) return false;
+
+    _isBusy = true;
+    _lastError = null;
+    final cancelToken = TransferCancelToken();
+    _cancelTokens[incoming.id] = cancelToken;
+    notifyListeners();
+
+    try {
+      final saveDirPath =
+          customSaveDirectory ?? await _resolveDefaultDownloadDirectory();
+      _lastSavedDirectory = saveDirPath;
+
+      await _cloudClient.acceptTransfer(
+        transferId: incoming.id,
+        recipientToken: incoming.recipientToken!,
+      );
+
+      final authorizedFiles = await _cloudClient.authorizeDownloads(
+        transferId: incoming.id,
+        recipientToken: incoming.recipientToken!,
+      );
+
+      final activeEntry = incoming.copyWith(
+        status: TransferStatus.transferring,
+        files: [
+          for (final af in authorizedFiles)
+            TransferFileItem(
+              id: af.fileId,
+              name: af.originalName,
+              sizeBytes: af.sizeBytes,
+              mimeType: af.mimeType,
+              sha256: af.sha256,
+              isRisky: af.isRisky,
+            ),
+        ],
+      );
+      _activeTransfers.insert(0, activeEntry);
+      notifyListeners();
+
+      final savedFiles = <TransferFileItem>[];
+      for (var i = 0; i < authorizedFiles.length; i++) {
+        final af = authorizedFiles[i];
+        final destPath = '$saveDirPath${Platform.pathSeparator}${af.originalName}';
+        final verifiedSha = await _cloudClient.downloadAndVerifyFile(
+          downloadUrl: af.downloadUrl,
+          destinationPath: destPath,
+          expectedSha256: af.sha256,
+          cancelToken: cancelToken,
+          onProgress: (received) {
+            _updateActiveFileProgress(incoming.id, i, received);
+          },
+        );
+        _updateActiveFileProgress(incoming.id, i, af.sizeBytes);
+        savedFiles.add(
+          TransferFileItem(
+            id: af.fileId,
+            name: af.originalName,
+            sizeBytes: af.sizeBytes,
+            mimeType: af.mimeType,
+            sha256: verifiedSha.isNotEmpty ? verifiedSha : af.sha256,
+            bytesTransferred: af.sizeBytes,
+            localPath: destPath,
+            isRisky: af.isRisky,
+          ),
+        );
+      }
+
+      _activeTransfers.removeWhere((t) => t.id == incoming.id);
+      _transferHistory.insert(
+        0,
+        incoming.copyWith(
+          files: savedFiles,
+          status: TransferStatus.completed,
+        ),
+      );
+      _inspectedIncomingTransfer = null;
+      return true;
+    } catch (e) {
+      _activeTransfers.removeWhere((t) => t.id == incoming.id);
+      _transferHistory.insert(
+        0,
+        incoming.copyWith(
+          status: cancelToken.isCancelled
+              ? TransferStatus.cancelled
+              : TransferStatus.failed,
+          errorMessage: e.toString(),
+        ),
+      );
+      _lastError = e.toString();
+      return false;
+    } finally {
+      _cancelTokens.remove(incoming.id);
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void _updateActiveFileProgress(
+    String transferId,
+    int fileIndex,
+    int bytesTransferred,
+  ) {
+    final idx = _activeTransfers.indexWhere((t) => t.id == transferId);
+    if (idx == -1) return;
+    final current = _activeTransfers[idx];
+    if (fileIndex < 0 || fileIndex >= current.files.length) return;
+
+    final updatedFiles = List<TransferFileItem>.from(current.files);
+    updatedFiles[fileIndex] = updatedFiles[fileIndex].copyWith(
+      bytesTransferred: bytesTransferred,
+    );
+    _activeTransfers[idx] = current.copyWith(files: updatedFiles);
+    notifyListeners();
+  }
+
+  Future<String> _resolveDefaultDownloadDirectory() async {
+    final downloads = await getDownloadsDirectory();
+    if (downloads != null) {
+      final target = Directory(
+        '${downloads.path}${Platform.pathSeparator}FileShare',
+      );
+      await target.create(recursive: true);
+      return target.path;
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    final target = Directory(
+      '${docs.path}${Platform.pathSeparator}FileShare',
+    );
+    await target.create(recursive: true);
+    return target.path;
   }
 }

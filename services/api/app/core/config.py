@@ -38,10 +38,13 @@ class Settings(BaseSettings):
     max_files_per_transfer: int = 25
     default_transfer_ttl_hours: int = 24
     presigned_url_ttl_seconds: int = 900
+    multipart_threshold_bytes: int = 16 * 1024 * 1024  # 16 MiB
+    multipart_chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB
 
     # Database & Storage URLs (used starting Phases 4 and 5)
     database_url: str = "postgresql+psycopg://localhost:5432/fileshare"
     s3_endpoint_url: str = "http://localhost:9000"
+    s3_public_endpoint_url: str | None = None
     s3_region: str = "us-east-1"
     s3_bucket_name: str = "fileshare-private"
     s3_access_key: str = ""

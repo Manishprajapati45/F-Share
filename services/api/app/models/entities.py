@@ -102,6 +102,7 @@ class TransferFile(Base):
     mime_type: Mapped[str] = mapped_column(String(255), nullable=False)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     upload_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    multipart_upload_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )

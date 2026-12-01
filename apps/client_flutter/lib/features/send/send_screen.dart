@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/navigation/app_destinations.dart';
@@ -26,61 +27,40 @@ class _SendScreenState extends State<SendScreen> {
     _selectedRoute = widget.appState.defaultMode;
   }
 
-  Future<void> _showStageFileDialog() async {
-    final nameController = TextEditingController();
-    final sizeController = TextEditingController(text: '1048576');
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Stage File Metadata (Phase 2)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Native OS file picking activates with cloud upload in Phase 5. You can test queue & safety checks here:',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(
-                labelText: 'File name (e.g. report.pdf or installer.dmg)',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: sizeController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Size in bytes',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Add to Queue'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true && nameController.text.trim().isNotEmpty) {
-      final size = int.tryParse(sizeController.text.trim()) ?? 0;
+  Future<void> _pickRealFiles() async {
+    final result = await FilePicker.platform.pickFiles(allowMultiple: true);
+    if (result == null) return;
+    for (final picked in result.files) {
+      if (picked.path == null) continue;
       widget.appState.stageFile(
-        name: nameController.text.trim(),
-        sizeBytes: size.clamp(0, 2147483648),
+        name: picked.name,
+        sizeBytes: picked.size,
+        localPath: picked.path,
       );
     }
+  }
 
-    nameController.dispose();
-    sizeController.dispose();
+  Future<void> _startUpload() async {
+    if (_selectedRoute == TransferMode.local) {
+      widget.appState.navigateTo(AppRouteId.nearby.index);
+      return;
+    }
+
+    final completed = await widget.appState.startCloudUpload();
+    if (!mounted) return;
+
+    if (completed != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Upload verified in MinIO/S3! Share link is ready.'),
+        ),
+      );
+      widget.appState.navigateTo(AppRouteId.qrShare.index);
+    } else if (widget.appState.lastError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.appState.lastError!)),
+      );
+    }
   }
 
   @override
@@ -88,17 +68,18 @@ class _SendScreenState extends State<SendScreen> {
     final files = widget.appState.stagedSendFiles;
     final totalBytes = files.fold<int>(0, (sum, item) => sum + item.sizeBytes);
     final scheme = Theme.of(context).colorScheme;
+    final isBusy = widget.appState.isBusy;
 
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
         SectionHeader(
           title: 'Send Files',
-          subtitle: 'Stage files, pick a delivery route, and set safety controls.',
+          subtitle: 'Pick files from your device and upload directly to private storage.',
           trailing: FilledButton.icon(
-            onPressed: _showStageFileDialog,
+            onPressed: isBusy ? null : _pickRealFiles,
             icon: const Icon(Icons.add_rounded),
-            label: const Text('Add File'),
+            label: const Text('Pick Files'),
           ),
         ),
         const SizedBox(height: 20),
@@ -148,7 +129,7 @@ class _SendScreenState extends State<SendScreen> {
                 contentPadding: EdgeInsets.zero,
                 value: _requirePassword,
                 onChanged: (value) => setState(() => _requirePassword = value),
-                title: const Text('Protect transfer with optional password'),
+                title: const Text('Protect transfer with optional password (Phase 6)'),
                 subtitle: const Text(
                   'Recommended when sharing links in public or group channels.',
                 ),
@@ -164,7 +145,7 @@ class _SendScreenState extends State<SendScreen> {
               : 'Total size: ${formatBytes(totalBytes)}',
           trailing: files.isNotEmpty
               ? TextButton(
-                  onPressed: widget.appState.clearStagedFiles,
+                  onPressed: isBusy ? null : widget.appState.clearStagedFiles,
                   child: const Text('Clear All'),
                 )
               : null,
@@ -175,16 +156,18 @@ class _SendScreenState extends State<SendScreen> {
             icon: Icons.folder_open_rounded,
             title: 'Your send queue is empty',
             description:
-                'Add files to inspect sanitized filenames, executable warnings, and prepare a Cloud or Nearby LAN transfer.',
-            actionLabel: 'Stage a File',
-            onAction: _showStageFileDialog,
+                'Choose one or more files from your computer or phone to compute SHA-256 and upload via Cloud or Nearby LAN.',
+            actionLabel: 'Pick Files',
+            onAction: _pickRealFiles,
           )
         else ...[
           for (final file in files) ...[
             FileItemCard(
               file: file,
               warnIfRisky: widget.appState.warnRiskyFileTypes,
-              onRemove: () => widget.appState.removeStagedFile(file.id),
+              onRemove: isBusy
+                  ? null
+                  : () => widget.appState.removeStagedFile(file.id),
             ),
             const SizedBox(height: 10),
           ],
@@ -193,25 +176,20 @@ class _SendScreenState extends State<SendScreen> {
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Cloud upload & LAN streaming connect in Phases 5 and 9. Inspecting Cloud/QR setup next.',
-                        ),
-                      ),
-                    );
-                    widget.appState.navigateTo(
-                      _selectedRoute == TransferMode.local
-                          ? AppRouteId.nearby.index
-                          : AppRouteId.cloudTransfer.index,
-                    );
-                  },
-                  icon: const Icon(Icons.rocket_launch_outlined),
+                  onPressed: isBusy ? null : _startUpload,
+                  icon: isBusy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.cloud_upload_rounded),
                   label: Text(
-                    _selectedRoute == TransferMode.local
-                        ? 'Choose Nearby Device'
-                        : 'Continue to Cloud Upload',
+                    isBusy
+                        ? 'Uploading...'
+                        : (_selectedRoute == TransferMode.local
+                            ? 'Choose Nearby Device'
+                            : 'Upload via Cloud'),
                   ),
                 ),
               ),
@@ -225,11 +203,11 @@ class _SendScreenState extends State<SendScreen> {
   String _routeExplanation(TransferMode mode) {
     switch (mode) {
       case TransferMode.hybrid:
-        return 'Prefers direct LAN when a peer is nearby; asks you before using Cloud if LAN is unavailable.';
+        return 'Prefers direct LAN when a peer is nearby; uses Cloud when remote.';
       case TransferMode.cloud:
-        return 'Uploads directly to private S3/MinIO storage and generates an expiring link, QR code, and short code.';
+        return 'Streams directly to private S3/MinIO storage and generates an expiring transfer link.';
       case TransferMode.local:
-        return 'Transfers directly over your local Wi-Fi/LAN without sending file bytes to any cloud server.';
+        return 'Transfers directly over your local Wi-Fi/LAN without sending file bytes to any cloud server (Phase 8-9).';
     }
   }
 }

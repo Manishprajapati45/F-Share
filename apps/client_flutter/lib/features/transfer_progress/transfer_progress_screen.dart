@@ -28,7 +28,7 @@ class TransferProgressScreen extends StatelessWidget {
             icon: Icons.sync_rounded,
             title: 'No active transfers running',
             description:
-                'Live byte progress, WebSocket recipient updates, pause/resume, and SHA-256 verification states will stream here during transfers.',
+                'Live byte progress, cancellation, and SHA-256 verification states stream here while files upload or download.',
             actionLabel: 'Go to Send Files',
             onAction: () => appState.navigateTo(AppRouteId.send.index),
           )
@@ -53,6 +53,13 @@ class TransferProgressScreen extends StatelessWidget {
                         StatusBadge(
                           label: session.status.name,
                           icon: Icons.bolt_rounded,
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          tooltip: 'Cancel transfer',
+                          onPressed: () =>
+                              appState.cancelActiveTransfer(session.id),
+                          icon: const Icon(Icons.cancel_outlined),
                         ),
                       ],
                     ),

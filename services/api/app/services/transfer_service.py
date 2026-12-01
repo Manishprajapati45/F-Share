@@ -8,9 +8,18 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.filename_utils import is_valid_sha256_hex, sanitize_filename
 from app.core.security import generate_secret_token, hash_token, verify_token
-from app.models.entities import Transfer, TransferEvent
-from app.schemas.transfers import TransferCreateRequest
+from app.models.entities import Transfer, TransferEvent, TransferFile
+from app.schemas.transfers import (
+    CompleteTransferRequest,
+    DownloadFileAuthorization,
+    MultipartPartResponse,
+    RegisteredFileInstruction,
+    RegisterFilesRequest,
+    TransferCreateRequest,
+)
+from app.services.storage_service import StoragePort
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -69,6 +78,7 @@ def authorize_transfer_access(
     raw_token: str,
     *,
     require_sender: bool = False,
+    require_recipient: bool = False,
 ) -> tuple[Transfer, Literal["sender", "recipient"]]:
     """Load transfer, verify token role, and enforce expiry/revocation state."""
     stmt = (
@@ -101,6 +111,13 @@ def authorize_transfer_access(
             message="Only the transfer owner/sender may perform this action.",
         )
 
+    if require_recipient and not is_recipient:
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="recipient_authorization_required",
+            message="Only an authorized recipient may perform this action.",
+        )
+
     if transfer.status == "revoked":
         raise AppError(
             status_code=status.HTTP_410_GONE,
@@ -130,13 +147,15 @@ def authorize_transfer_access(
     return transfer, role
 
 
-def revoke_transfer_session(
+def register_transfer_files(
     db: Session,
     settings: Settings,
+    storage: StoragePort,
     transfer_id: uuid.UUID,
     raw_token: str,
-) -> Transfer:
-    """Revoke a transfer session if authorized as sender and not already expired."""
+    payload: RegisterFilesRequest,
+) -> tuple[Transfer, list[RegisteredFileInstruction]]:
+    """Validate file metadata, create object keys, and issue scoped upload URLs."""
     transfer, _ = authorize_transfer_access(
         db,
         settings,
@@ -144,12 +163,305 @@ def revoke_transfer_session(
         raw_token,
         require_sender=True,
     )
+    if transfer.status not in {"created", "uploading"}:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="transfer_not_accepting_uploads",
+            message=f"Cannot register files when transfer status is '{transfer.status}'.",
+        )
+
+    if len(transfer.files) + len(payload.files) > settings.max_files_per_transfer:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="too_many_files",
+            message=f"Maximum {settings.max_files_per_transfer} files allowed per transfer.",
+        )
+
+    instructions: list[RegisteredFileInstruction] = []
+    for item in payload.files:
+        if item.size_bytes > settings.max_file_size_bytes:
+            raise AppError(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                code="file_too_large",
+                message="File exceeds maximum allowed size limit.",
+                details={"max_file_size_bytes": settings.max_file_size_bytes},
+            )
+        if item.sha256 is not None and not is_valid_sha256_hex(item.sha256):
+            raise AppError(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code="invalid_sha256",
+                message="SHA-256 digest must be 64 hexadecimal characters.",
+            )
+
+        safe_name = sanitize_filename(item.filename)
+        object_key = f"transfers/{transfer.id}/{uuid.uuid4().hex}"
+        use_multipart = (
+            item.prefer_multipart or item.size_bytes > settings.multipart_threshold_bytes
+        )
+
+        if use_multipart:
+            upload = storage.create_multipart_upload(
+                object_key=object_key,
+                content_type=item.mime_type,
+                size_bytes=item.size_bytes,
+                part_size_bytes=settings.multipart_chunk_size_bytes,
+                expires_in_seconds=settings.presigned_url_ttl_seconds,
+            )
+        else:
+            upload = storage.create_single_upload_url(
+                object_key=object_key,
+                content_type=item.mime_type,
+                expires_in_seconds=settings.presigned_url_ttl_seconds,
+            )
+
+        file_row = TransferFile(
+            transfer_id=transfer.id,
+            object_key=object_key,
+            original_name=safe_name,
+            size_bytes=item.size_bytes,
+            mime_type=item.mime_type,
+            sha256=item.sha256.lower() if item.sha256 else None,
+            upload_status="pending",
+            multipart_upload_id=upload.upload_id,
+        )
+        db.add(file_row)
+        db.flush()
+
+        instructions.append(
+            RegisteredFileInstruction(
+                file_id=file_row.id,
+                original_name=file_row.original_name,
+                size_bytes=file_row.size_bytes,
+                mime_type=file_row.mime_type,
+                strategy="multipart" if use_multipart else "single_put",
+                upload_url=upload.upload_url,
+                upload_id=upload.upload_id,
+                part_size_bytes=upload.part_size_bytes,
+                parts=(
+                    [
+                        MultipartPartResponse(part_number=p.part_number, upload_url=p.url)
+                        for p in upload.parts
+                    ]
+                    if upload.parts
+                    else None
+                ),
+            )
+        )
+
+    transfer.status = "uploading"
+    db.add(
+        TransferEvent(
+            transfer_id=transfer.id,
+            event_type="file_registered",
+            safe_metadata={"file_count": len(instructions)},
+        )
+    )
+    db.commit()
+    db.refresh(transfer)
+    return transfer, instructions
+
+
+def complete_transfer_upload(
+    db: Session,
+    settings: Settings,
+    storage: StoragePort,
+    transfer_id: uuid.UUID,
+    raw_token: str,
+    payload: CompleteTransferRequest,
+) -> Transfer:
+    """Finalize multipart uploads if any, verify object sizes in storage, and mark ready."""
+    transfer, _ = authorize_transfer_access(
+        db,
+        settings,
+        transfer_id,
+        raw_token,
+        require_sender=True,
+    )
+    if transfer.status not in {"uploading", "ready"}:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="transfer_cannot_complete",
+            message=f"Cannot finalize upload when transfer status is '{transfer.status}'.",
+        )
+    if not transfer.files:
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="no_files_registered",
+            message="At least one file must be registered before completing upload.",
+        )
+
+    submitted_map = {item.file_id: item for item in payload.files}
+    for f in transfer.files:
+        submitted = submitted_map.get(f.id)
+        if submitted and submitted.sha256 is not None:
+            if not is_valid_sha256_hex(submitted.sha256):
+                raise AppError(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    code="invalid_sha256",
+                    message="SHA-256 digest must be 64 hexadecimal characters.",
+                )
+            f.sha256 = submitted.sha256.lower()
+
+        if f.multipart_upload_id and submitted and submitted.parts:
+            storage.complete_multipart_upload(
+                object_key=f.object_key,
+                upload_id=f.multipart_upload_id,
+                parts=[(p.part_number, p.etag) for p in submitted.parts],
+            )
+            f.multipart_upload_id = None
+
+        if not storage.verify_object_size(
+            object_key=f.object_key, expected_size_bytes=f.size_bytes
+        ):
+            raise AppError(
+                status_code=status.HTTP_409_CONFLICT,
+                code="upload_verification_failed",
+                message="Uploaded object missing or size does not match registered metadata.",
+                details={"file_id": str(f.id)},
+            )
+        f.upload_status = "uploaded"
+
+    transfer.status = "ready"
+    db.add(
+        TransferEvent(
+            transfer_id=transfer.id,
+            event_type="upload_completed",
+            safe_metadata={"file_count": len(transfer.files)},
+        )
+    )
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+def respond_to_transfer(
+    db: Session,
+    settings: Settings,
+    transfer_id: uuid.UUID,
+    raw_token: str,
+    *,
+    decision: Literal["accepted", "rejected"],
+) -> Transfer:
+    """Record explicit recipient acceptance or rejection before downloads."""
+    transfer, _ = authorize_transfer_access(
+        db,
+        settings,
+        transfer_id,
+        raw_token,
+        require_recipient=True,
+    )
+
+    allowed_states = {"ready", "accepted"} if decision == "accepted" else {"ready", "accepted"}
+    if transfer.status not in allowed_states:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="invalid_transfer_state",
+            message=f"Transfer in state '{transfer.status}' cannot transition to '{decision}'.",
+        )
+
+    transfer.status = decision
+    db.add(
+        TransferEvent(
+            transfer_id=transfer.id,
+            event_type=decision,
+            safe_metadata={"decision": decision},
+        )
+    )
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+def authorize_downloads(
+    db: Session,
+    settings: Settings,
+    storage: StoragePort,
+    transfer_id: uuid.UUID,
+    raw_token: str,
+) -> tuple[Transfer, list[DownloadFileAuthorization]]:
+    """Issue short-lived presigned GET URLs only after explicit recipient acceptance."""
+    transfer, _ = authorize_transfer_access(
+        db,
+        settings,
+        transfer_id,
+        raw_token,
+        require_recipient=True,
+    )
+    if transfer.status != "accepted":
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="recipient_acceptance_required",
+            message="Recipient must explicitly accept the transfer before downloading.",
+        )
+
+    if transfer.download_count >= transfer.max_downloads:
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="download_limit_reached",
+            message="Maximum allowed downloads for this transfer has been reached.",
+        )
+
+    from app.core.filename_utils import is_risky_filename
+
+    transfer.download_count += 1
+    files_auth: list[DownloadFileAuthorization] = []
+    for f in transfer.files:
+        url = storage.create_download_url(
+            object_key=f.object_key,
+            filename=f.original_name,
+            expires_in_seconds=settings.presigned_url_ttl_seconds,
+        )
+        files_auth.append(
+            DownloadFileAuthorization(
+                file_id=f.id,
+                original_name=f.original_name,
+                size_bytes=f.size_bytes,
+                mime_type=f.mime_type,
+                sha256=f.sha256,
+                is_risky=is_risky_filename(f.original_name),
+                download_url=url,
+            )
+        )
+
+    db.add(
+        TransferEvent(
+            transfer_id=transfer.id,
+            event_type="download_authorized",
+            safe_metadata={
+                "download_count": transfer.download_count,
+                "max_downloads": transfer.max_downloads,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(transfer)
+    return transfer, files_auth
+
+
+def revoke_transfer_session(
+    db: Session,
+    settings: Settings,
+    storage: StoragePort,
+    transfer_id: uuid.UUID,
+    raw_token: str,
+) -> Transfer:
+    """Revoke a transfer session and delete stored objects from private storage."""
+    transfer, _ = authorize_transfer_access(
+        db,
+        settings,
+        transfer_id,
+        raw_token,
+        require_sender=True,
+    )
+    object_keys = [f.object_key for f in transfer.files]
+    storage.delete_objects(object_keys)
+
     transfer.status = "revoked"
     db.add(
         TransferEvent(
             transfer_id=transfer.id,
             event_type="revoked",
-            safe_metadata={"revoked_by": "sender"},
+            safe_metadata={"revoked_by": "sender", "objects_deleted": len(object_keys)},
         )
     )
     db.commit()

@@ -9,6 +9,7 @@ description = "Control-plane FastAPI backend for the cross-platform file-sharing
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.14.0,<2.0.0",
+  "boto3>=1.35.0,<2.0.0",
   "fastapi>=0.115.0,<1.0.0",
   "psycopg[binary]>=3.2.0,<4.0.0",
   "pydantic-settings>=2.6.0,<3.0.0",

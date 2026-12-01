@@ -4,25 +4,70 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import extract_bearer_token
+from app.api.dependencies import extract_bearer_token, get_storage
 from app.core.config import Settings, get_settings
+from app.core.filename_utils import is_risky_filename
 from app.db.session import get_db
 from app.schemas.transfers import (
+    CompleteTransferRequest,
+    DownloadAuthorizationResponse,
+    RegisterFilesRequest,
+    RegisterFilesResponse,
     TransferCreateRequest,
     TransferCreateResponse,
+    TransferDecisionResponse,
     TransferDetailsResponse,
     TransferEventSummary,
     TransferFileSummary,
     TransferRevokeResponse,
 )
 from app.services.device_service import authenticate_device
+from app.services.storage_service import StoragePort
 from app.services.transfer_service import (
+    authorize_downloads,
     authorize_transfer_access,
+    complete_transfer_upload,
     create_transfer_session,
+    register_transfer_files,
+    respond_to_transfer,
     revoke_transfer_session,
 )
 
 router = APIRouter(prefix="/transfers", tags=["transfers"])
+
+
+def _serialize_transfer_details(transfer, role: str) -> TransferDetailsResponse:
+    return TransferDetailsResponse(
+        transfer_id=transfer.id,
+        role=role,
+        sender_label=transfer.sender_label,
+        mode=transfer.mode,
+        status=transfer.status,
+        max_downloads=transfer.max_downloads,
+        download_count=transfer.download_count,
+        expires_at=transfer.expires_at,
+        created_at=transfer.created_at,
+        files=[
+            TransferFileSummary(
+                file_id=f.id,
+                original_name=f.original_name,
+                size_bytes=f.size_bytes,
+                mime_type=f.mime_type,
+                sha256=f.sha256,
+                upload_status=f.upload_status,
+                is_risky=is_risky_filename(f.original_name),
+            )
+            for f in transfer.files
+        ],
+        events=[
+            TransferEventSummary(
+                event_type=ev.event_type,
+                safe_metadata=ev.safe_metadata,
+                created_at=ev.created_at,
+            )
+            for ev in transfer.events
+        ],
+    )
 
 
 @router.post(
@@ -61,6 +106,48 @@ def create_transfer(
     )
 
 
+@router.post(
+    "/{transfer_id}/files",
+    response_model=RegisterFilesResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Register file metadata and issue scoped upload instructions",
+)
+def register_files(
+    transfer_id: uuid.UUID,
+    payload: RegisterFilesRequest,
+    token: Annotated[str, Depends(extract_bearer_token)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    storage: Annotated[StoragePort, Depends(get_storage)],
+) -> RegisterFilesResponse:
+    transfer, instructions = register_transfer_files(
+        db, settings, storage, transfer_id, token, payload
+    )
+    return RegisterFilesResponse(
+        transfer_id=transfer.id,
+        status=transfer.status,
+        expires_in_seconds=settings.presigned_url_ttl_seconds,
+        files=instructions,
+    )
+
+
+@router.post(
+    "/{transfer_id}/complete",
+    response_model=TransferDetailsResponse,
+    summary="Verify uploaded objects and finalize transfer",
+)
+def complete_transfer(
+    transfer_id: uuid.UUID,
+    payload: CompleteTransferRequest,
+    token: Annotated[str, Depends(extract_bearer_token)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    storage: Annotated[StoragePort, Depends(get_storage)],
+) -> TransferDetailsResponse:
+    transfer = complete_transfer_upload(db, settings, storage, transfer_id, token, payload)
+    return _serialize_transfer_details(transfer, "sender")
+
+
 @router.get(
     "/{transfer_id}",
     response_model=TransferDetailsResponse,
@@ -73,35 +160,57 @@ def get_transfer(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TransferDetailsResponse:
     transfer, role = authorize_transfer_access(db, settings, transfer_id, token)
-    return TransferDetailsResponse(
+    return _serialize_transfer_details(transfer, role)
+
+
+@router.post(
+    "/{transfer_id}/accept",
+    response_model=TransferDecisionResponse,
+    summary="Recipient explicitly accepts transfer",
+)
+def accept_transfer(
+    transfer_id: uuid.UUID,
+    token: Annotated[str, Depends(extract_bearer_token)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TransferDecisionResponse:
+    transfer = respond_to_transfer(db, settings, transfer_id, token, decision="accepted")
+    return TransferDecisionResponse(transfer_id=transfer.id, status=transfer.status)
+
+
+@router.post(
+    "/{transfer_id}/reject",
+    response_model=TransferDecisionResponse,
+    summary="Recipient rejects transfer",
+)
+def reject_transfer(
+    transfer_id: uuid.UUID,
+    token: Annotated[str, Depends(extract_bearer_token)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TransferDecisionResponse:
+    transfer = respond_to_transfer(db, settings, transfer_id, token, decision="rejected")
+    return TransferDecisionResponse(transfer_id=transfer.id, status=transfer.status)
+
+
+@router.post(
+    "/{transfer_id}/download-authorizations",
+    response_model=DownloadAuthorizationResponse,
+    summary="Issue short-lived scoped download URLs",
+)
+def create_download_authorizations(
+    transfer_id: uuid.UUID,
+    token: Annotated[str, Depends(extract_bearer_token)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    storage: Annotated[StoragePort, Depends(get_storage)],
+) -> DownloadAuthorizationResponse:
+    transfer, files_auth = authorize_downloads(db, settings, storage, transfer_id, token)
+    return DownloadAuthorizationResponse(
         transfer_id=transfer.id,
-        role=role,
-        sender_label=transfer.sender_label,
-        mode=transfer.mode,
-        status=transfer.status,
-        max_downloads=transfer.max_downloads,
-        download_count=transfer.download_count,
-        expires_at=transfer.expires_at,
-        created_at=transfer.created_at,
-        files=[
-            TransferFileSummary(
-                file_id=f.id,
-                original_name=f.original_name,
-                size_bytes=f.size_bytes,
-                mime_type=f.mime_type,
-                sha256=f.sha256,
-                upload_status=f.upload_status,
-            )
-            for f in transfer.files
-        ],
-        events=[
-            TransferEventSummary(
-                event_type=ev.event_type,
-                safe_metadata=ev.safe_metadata,
-                created_at=ev.created_at,
-            )
-            for ev in transfer.events
-        ],
+        expires_in_seconds=settings.presigned_url_ttl_seconds,
+        downloads_remaining=max(0, transfer.max_downloads - transfer.download_count),
+        files=files_auth,
     )
 
 
@@ -115,8 +224,9 @@ def delete_transfer(
     token: Annotated[str, Depends(extract_bearer_token)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    storage: Annotated[StoragePort, Depends(get_storage)],
 ) -> TransferRevokeResponse:
-    transfer = revoke_transfer_session(db, settings, transfer_id, token)
+    transfer = revoke_transfer_session(db, settings, storage, transfer_id, token)
     return TransferRevokeResponse(
         transfer_id=transfer.id,
         status=transfer.status,

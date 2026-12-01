@@ -2,7 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/navigation/app_destinations.dart';
 import '../../core/state/app_state.dart';
+import '../../core/utils/file_hasher.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/file_item_card.dart';
 
 class ReceiveScreen extends StatefulWidget {
   const ReceiveScreen({super.key, required this.appState});
@@ -14,35 +17,75 @@ class ReceiveScreen extends StatefulWidget {
 }
 
 class _ReceiveScreenState extends State<ReceiveScreen> {
-  final TextEditingController _codeOrLinkController = TextEditingController();
+  final TextEditingController _linkOrIdController = TextEditingController();
+  final TextEditingController _tokenController = TextEditingController();
 
   @override
   void dispose() {
-    _codeOrLinkController.dispose();
+    _linkOrIdController.dispose();
+    _tokenController.dispose();
     super.dispose();
   }
 
-  void _inspectLinkOrCode() {
-    final input = _codeOrLinkController.text.trim();
-    if (input.isEmpty) {
+  Future<void> _inspectTransfer() async {
+    final parsed = parseShareInput(
+      _linkOrIdController.text,
+      fallbackToken: _tokenController.text,
+    );
+    if (parsed == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Paste a share link or enter a short code first.')),
+        const SnackBar(
+          content: Text(
+            'Paste a share link (?token=...) or enter Transfer ID + Recipient Token.',
+          ),
+        ),
       );
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Transfer token lookup & explicit Accept/Reject flow connects to FastAPI in Phase 6.',
-        ),
-      ),
+    final session = await widget.appState.inspectIncomingTransfer(
+      transferId: parsed.transferId,
+      token: parsed.token,
     );
+    if (!mounted) return;
+    if (session == null && widget.appState.lastError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.appState.lastError!)),
+      );
+    }
+  }
+
+  Future<void> _acceptAndDownload() async {
+    final ok = await widget.appState.acceptAndDownloadIncomingTransfer();
+    if (!mounted) return;
+    if (ok) {
+      final dir = widget.appState.lastSavedDirectory ?? 'Downloads/FileShare';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Download & SHA-256 verified! Saved to $dir')),
+      );
+      widget.appState.navigateTo(AppRouteId.history.index);
+    } else if (widget.appState.lastError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.appState.lastError!)),
+      );
+    }
+  }
+
+  Future<void> _rejectTransfer() async {
+    final ok = await widget.appState.rejectIncomingTransfer();
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Transfer rejected.')),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final inspected = widget.appState.inspectedIncomingTransfer;
+    final isBusy = widget.appState.isBusy;
 
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -58,17 +101,26 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Open a Share Link or Transfer Code',
+                'Open a Share Link or Transfer ID',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
               ),
               const SizedBox(height: 12),
               TextField(
-                controller: _codeOrLinkController,
+                controller: _linkOrIdController,
                 decoration: const InputDecoration(
-                  hintText: 'https://.../t/... or 6-character code',
+                  labelText: 'Share Link or Transfer UUID',
+                  hintText: 'http://localhost:8000/t/<uuid>?token=...',
                   prefixIcon: Icon(Icons.link_rounded),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _tokenController,
+                decoration: const InputDecoration(
+                  labelText: 'Recipient Token (optional if included in link)',
+                  prefixIcon: Icon(Icons.key_outlined),
                 ),
               ),
               const SizedBox(height: 14),
@@ -77,7 +129,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                 runSpacing: 12,
                 children: [
                   FilledButton.icon(
-                    onPressed: _inspectLinkOrCode,
+                    onPressed: isBusy ? null : _inspectTransfer,
                     icon: const Icon(Icons.search_rounded),
                     label: const Text('Inspect Transfer'),
                   ),
@@ -85,7 +137,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                     onPressed: () =>
                         widget.appState.navigateTo(AppRouteId.qrShare.index),
                     icon: const Icon(Icons.qr_code_scanner_rounded),
-                    label: const Text('Scan QR Code'),
+                    label: const Text('QR Share'),
                   ),
                 ],
               ),
@@ -124,14 +176,76 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        EmptyStateCard(
-          icon: Icons.inbox_outlined,
-          title: 'No pending incoming transfers',
-          description:
-              'Incoming Cloud links and Nearby LAN requests requiring your Accept/Reject decision will appear right here.',
-          actionLabel: 'Check Nearby Devices',
-          onAction: () => widget.appState.navigateTo(AppRouteId.nearby.index),
-        ),
+        if (inspected == null)
+          EmptyStateCard(
+            icon: Icons.inbox_outlined,
+            title: 'No transfer loaded yet',
+            description:
+                'Paste a share link or Transfer ID + Recipient Token above to preview files before downloading.',
+            actionLabel: 'Check Nearby Devices',
+            onAction: () => widget.appState.navigateTo(AppRouteId.nearby.index),
+          )
+        else
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'From: ${inspected.peerName}',
+                            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${inspected.files.length} file(s) • ${formatBytes(inspected.totalBytes)}',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    StatusBadge(
+                      label: inspected.status.name,
+                      icon: Icons.lock_outline_rounded,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                for (final f in inspected.files) ...[
+                  FileItemCard(
+                    file: f,
+                    warnIfRisky: widget.appState.warnRiskyFileTypes,
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: isBusy ? null : _acceptAndDownload,
+                      icon: const Icon(Icons.download_done_rounded),
+                      label: Text(isBusy ? 'Downloading...' : 'Accept & Download'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: isBusy ? null : _rejectTransfer,
+                      icon: const Icon(Icons.close_rounded),
+                      label: const Text('Reject'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }

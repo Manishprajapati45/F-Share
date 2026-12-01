@@ -83,6 +83,24 @@ class CloudTransferScreen extends StatelessWidget {
                       color: scheme.onSurfaceVariant,
                     ),
               ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final ok = await appState.refreshBackendHealth();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        ok
+                            ? 'Backend API is online and healthy.'
+                            : 'Backend unreachable at ${appState.backendUrl}',
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.health_and_safety_outlined),
+                label: const Text('Check Backend Connection'),
+              ),
             ],
           ),
         ),

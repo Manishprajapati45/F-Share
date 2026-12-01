@@ -1,6 +1,10 @@
-from fastapi import Header, status
+from typing import Annotated
 
+from fastapi import Depends, Header, status
+
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
+from app.services.storage_service import StoragePort, get_storage_service
 
 
 def extract_bearer_token(
@@ -20,3 +24,8 @@ def extract_bearer_token(
         code="missing_authorization",
         message="Authorization bearer token is required.",
     )
+
+
+def get_storage(settings: Annotated[Settings, Depends(get_settings)]) -> StoragePort:
+    """FastAPI dependency returning the configured private object storage adapter."""
+    return get_storage_service(settings)

@@ -9,7 +9,8 @@ A cross-platform file-sharing application supporting **Cloud/Server transfers** 
   - Phase 2 — Flutter Frontend Foundation (`flutter analyze`: 0 issues; `flutter test`: 9/9 passing)
   - Phase 3 — FastAPI Backend Foundation (`ruff check`: 0 issues; `pytest`: 7/7 passing)
   - Phase 4 — PostgreSQL Database & Models (Alembic migration applied; `pytest`: 10/10 passing)
-- **Next Phase:** Phase 5 — Cloud File Upload and Download
+  - Phase 5 — Cloud File Upload & Download (MinIO private S3 + multipart + streaming SHA-256)
+- **Next Phase:** Phase 6 — Sharing Links, QR Codes, and Transfer Codes
 - **Architecture Strategy:** Cloud-first MVP, followed by Nearby LAN discovery and direct encrypted LAN transfer, unified under a clean transfer engine.
 
 See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.
