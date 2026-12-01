@@ -69,3 +69,9 @@ Future<String> computeFileSha256(String path) {
 }
 
 String encodeBase64Utf8(String value) => base64Url.encode(utf8.encode(value));
+
+/// Returns true when user input looks like a 6-8 character short transfer code (e.g. A7K-9M2).
+bool looksLikeShortCode(String rawInput) {
+  final cleaned = rawInput.replaceAll('-', '').replaceAll(' ', '').trim();
+  return RegExp(r'^[A-Za-z0-9]{6,8}$').hasMatch(cleaned);
+}

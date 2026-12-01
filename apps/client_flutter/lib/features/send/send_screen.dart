@@ -20,11 +20,19 @@ class SendScreen extends StatefulWidget {
 class _SendScreenState extends State<SendScreen> {
   TransferMode _selectedRoute = TransferMode.hybrid;
   bool _requirePassword = false;
+  bool _enableShortCode = true;
+  final TextEditingController _passwordController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _selectedRoute = widget.appState.defaultMode;
+  }
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    super.dispose();
   }
 
   Future<void> _pickRealFiles() async {
@@ -46,13 +54,25 @@ class _SendScreenState extends State<SendScreen> {
       return;
     }
 
-    final completed = await widget.appState.startCloudUpload();
+    if (_requirePassword && _passwordController.text.trim().length < 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password must be at least 4 characters long.'),
+        ),
+      );
+      return;
+    }
+
+    final completed = await widget.appState.startCloudUpload(
+      enableShortCode: _enableShortCode,
+      password: _requirePassword ? _passwordController.text.trim() : null,
+    );
     if (!mounted) return;
 
     if (completed != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Upload verified in MinIO/S3! Share link is ready.'),
+          content: Text('Upload verified! Share link & QR code are ready.'),
         ),
       );
       widget.appState.navigateTo(AppRouteId.qrShare.index);
@@ -75,7 +95,8 @@ class _SendScreenState extends State<SendScreen> {
       children: [
         SectionHeader(
           title: 'Send Files',
-          subtitle: 'Pick files from your device and upload directly to private storage.',
+          subtitle:
+              'Pick files from your device and upload directly to private storage.',
           trailing: FilledButton.icon(
             onPressed: isBusy ? null : _pickRealFiles,
             icon: const Icon(Icons.add_rounded),
@@ -88,7 +109,7 @@ class _SendScreenState extends State<SendScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Transfer Route',
+                'Transfer Route & Sharing Options',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -124,16 +145,36 @@ class _SendScreenState extends State<SendScreen> {
                       color: scheme.onSurfaceVariant,
                     ),
               ),
-              const Divider(height: 28),
+              const Divider(height: 24),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                value: _enableShortCode,
+                onChanged: (value) => setState(() => _enableShortCode = value),
+                title: const Text('Generate short 6-character transfer code'),
+                subtitle: const Text(
+                  'Short-lived rate-limited code for quick typing on another device.',
+                ),
+              ),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
                 value: _requirePassword,
                 onChanged: (value) => setState(() => _requirePassword = value),
-                title: const Text('Protect transfer with optional password (Phase 6)'),
+                title: const Text('Protect transfer with a password'),
                 subtitle: const Text(
-                  'Recommended when sharing links in public or group channels.',
+                  'Hides file names and blocks downloads until the recipient enters the password.',
                 ),
               ),
+              if (_requirePassword) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _passwordController,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Transfer Password (min 4 characters)',
+                    prefixIcon: Icon(Icons.lock_outline_rounded),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -189,7 +230,7 @@ class _SendScreenState extends State<SendScreen> {
                         ? 'Uploading...'
                         : (_selectedRoute == TransferMode.local
                             ? 'Choose Nearby Device'
-                            : 'Upload via Cloud'),
+                            : 'Upload & Generate Share Link / QR'),
                   ),
                 ),
               ),
@@ -205,7 +246,7 @@ class _SendScreenState extends State<SendScreen> {
       case TransferMode.hybrid:
         return 'Prefers direct LAN when a peer is nearby; uses Cloud when remote.';
       case TransferMode.cloud:
-        return 'Streams directly to private S3/MinIO storage and generates an expiring transfer link.';
+        return 'Streams directly to private S3/MinIO storage and generates an expiring link, QR code, and short code.';
       case TransferMode.local:
         return 'Transfers directly over your local Wi-Fi/LAN without sending file bytes to any cloud server (Phase 8-9).';
     }

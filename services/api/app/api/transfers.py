@@ -1,18 +1,21 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import extract_bearer_token, get_storage
 from app.core.config import Settings, get_settings
 from app.core.filename_utils import is_risky_filename
+from app.core.rate_limit import rate_limiter
 from app.db.session import get_db
 from app.schemas.transfers import (
     CompleteTransferRequest,
     DownloadAuthorizationResponse,
     RegisterFilesRequest,
     RegisterFilesResponse,
+    ResolveShortCodeRequest,
+    ResolveShortCodeResponse,
     TransferCreateRequest,
     TransferCreateResponse,
     TransferDecisionResponse,
@@ -29,14 +32,29 @@ from app.services.transfer_service import (
     complete_transfer_upload,
     create_transfer_session,
     register_transfer_files,
+    resolve_short_code_session,
     respond_to_transfer,
     revoke_transfer_session,
+    verify_transfer_password_if_needed,
 )
 
 router = APIRouter(prefix="/transfers", tags=["transfers"])
 
 
-def _serialize_transfer_details(transfer, role: str) -> TransferDetailsResponse:
+def _build_share_url(settings: Settings, transfer_id: uuid.UUID, recipient_token: str) -> str:
+    base = settings.public_share_base_url.rstrip("/")
+    return f"{base}/t/{transfer_id}?token={recipient_token}"
+
+
+def _serialize_transfer_details(
+    transfer,
+    role: str,
+    *,
+    password_verified: bool,
+) -> TransferDetailsResponse:
+    requires_password = transfer.password_hash is not None
+    show_files = (role == "sender") or (not requires_password) or password_verified
+
     return TransferDetailsResponse(
         transfer_id=transfer.id,
         role=role,
@@ -45,28 +63,41 @@ def _serialize_transfer_details(transfer, role: str) -> TransferDetailsResponse:
         status=transfer.status,
         max_downloads=transfer.max_downloads,
         download_count=transfer.download_count,
+        file_count=len(transfer.files),
+        requires_password=requires_password,
+        password_verified=password_verified,
+        short_code=transfer.short_code if role == "sender" else None,
+        short_code_expires_at=transfer.short_code_expires_at if role == "sender" else None,
         expires_at=transfer.expires_at,
         created_at=transfer.created_at,
-        files=[
-            TransferFileSummary(
-                file_id=f.id,
-                original_name=f.original_name,
-                size_bytes=f.size_bytes,
-                mime_type=f.mime_type,
-                sha256=f.sha256,
-                upload_status=f.upload_status,
-                is_risky=is_risky_filename(f.original_name),
-            )
-            for f in transfer.files
-        ],
-        events=[
-            TransferEventSummary(
-                event_type=ev.event_type,
-                safe_metadata=ev.safe_metadata,
-                created_at=ev.created_at,
-            )
-            for ev in transfer.events
-        ],
+        files=(
+            [
+                TransferFileSummary(
+                    file_id=f.id,
+                    original_name=f.original_name,
+                    size_bytes=f.size_bytes,
+                    mime_type=f.mime_type,
+                    sha256=f.sha256,
+                    upload_status=f.upload_status,
+                    is_risky=is_risky_filename(f.original_name),
+                )
+                for f in transfer.files
+            ]
+            if show_files
+            else []
+        ),
+        events=(
+            [
+                TransferEventSummary(
+                    event_type=ev.event_type,
+                    safe_metadata=ev.safe_metadata,
+                    created_at=ev.created_at,
+                )
+                for ev in transfer.events
+            ]
+            if show_files
+            else []
+        ),
     )
 
 
@@ -103,6 +134,36 @@ def create_transfer(
         created_at=transfer.created_at,
         sender_token=sender_token,
         recipient_token=recipient_token,
+        share_url=_build_share_url(settings, transfer.id, recipient_token),
+        short_code=transfer.short_code,
+        short_code_expires_at=transfer.short_code_expires_at,
+        requires_password=transfer.password_hash is not None,
+    )
+
+
+@router.post(
+    "/resolve-code",
+    response_model=ResolveShortCodeResponse,
+    summary="Resolve a short human-readable transfer code (rate-limited)",
+)
+def resolve_code(
+    request: Request,
+    payload: ResolveShortCodeRequest,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ResolveShortCodeResponse:
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(
+        f"resolve_code:{client_ip}",
+        max_requests=settings.resolve_code_rate_limit,
+        window_seconds=60,
+    )
+    transfer, claim_token = resolve_short_code_session(db, settings, payload.short_code)
+    return ResolveShortCodeResponse(
+        transfer_id=transfer.id,
+        recipient_token=claim_token,
+        requires_password=transfer.password_hash is not None,
+        expires_at=transfer.expires_at,
     )
 
 
@@ -145,7 +206,7 @@ def complete_transfer(
     storage: Annotated[StoragePort, Depends(get_storage)],
 ) -> TransferDetailsResponse:
     transfer = complete_transfer_upload(db, settings, storage, transfer_id, token, payload)
-    return _serialize_transfer_details(transfer, "sender")
+    return _serialize_transfer_details(transfer, "sender", password_verified=True)
 
 
 @router.get(
@@ -158,9 +219,17 @@ def get_transfer(
     token: Annotated[str, Depends(extract_bearer_token)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    x_transfer_password: Annotated[str | None, Header()] = None,
 ) -> TransferDetailsResponse:
     transfer, role = authorize_transfer_access(db, settings, transfer_id, token)
-    return _serialize_transfer_details(transfer, role)
+    password_verified = True
+    if role == "recipient" and transfer.password_hash is not None:
+        password_verified = verify_transfer_password_if_needed(
+            db, settings, transfer, x_transfer_password, required=False
+        )
+    return _serialize_transfer_details(
+        transfer, role, password_verified=password_verified
+    )
 
 
 @router.post(
@@ -173,8 +242,16 @@ def accept_transfer(
     token: Annotated[str, Depends(extract_bearer_token)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    x_transfer_password: Annotated[str | None, Header()] = None,
 ) -> TransferDecisionResponse:
-    transfer = respond_to_transfer(db, settings, transfer_id, token, decision="accepted")
+    transfer = respond_to_transfer(
+        db,
+        settings,
+        transfer_id,
+        token,
+        decision="accepted",
+        password=x_transfer_password,
+    )
     return TransferDecisionResponse(transfer_id=transfer.id, status=transfer.status)
 
 
@@ -204,8 +281,11 @@ def create_download_authorizations(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     storage: Annotated[StoragePort, Depends(get_storage)],
+    x_transfer_password: Annotated[str | None, Header()] = None,
 ) -> DownloadAuthorizationResponse:
-    transfer, files_auth = authorize_downloads(db, settings, storage, transfer_id, token)
+    transfer, files_auth = authorize_downloads(
+        db, settings, storage, transfer_id, token, password=x_transfer_password
+    )
     return DownloadAuthorizationResponse(
         transfer_id=transfer.id,
         expires_in_seconds=settings.presigned_url_ttl_seconds,

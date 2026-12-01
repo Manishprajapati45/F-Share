@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.dependencies import get_storage
 from app.core.config import Settings
 from app.core.filename_utils import safe_content_disposition_filename
+from app.core.rate_limit import rate_limiter
 from app.db.base import Base
 from app.db.session import create_db_engine, get_db
 from app.main import create_app
@@ -140,5 +141,6 @@ def client(
 
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_storage] = lambda: fake_storage
+    rate_limiter.reset()
     with TestClient(app) as test_client:
         yield test_client

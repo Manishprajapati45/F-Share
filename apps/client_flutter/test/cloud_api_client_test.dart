@@ -24,6 +24,10 @@ void main() {
     expect(fromSeparate, isNotNull);
     expect(fromSeparate!.transferId, 'abc-123');
     expect(fromSeparate.token, 'tok-789');
+
+    expect(looksLikeShortCode('A7K-9M2'), isTrue);
+    expect(looksLikeShortCode('a7k9m2'), isTrue);
+    expect(looksLikeShortCode('https://example.com/t/1'), isFalse);
   });
 
   test('CloudApiClient streams upload, verifies SHA-256 download, and rejects tampered hash', () async {

@@ -12,6 +12,8 @@ class TransferCreateRequest(BaseModel):
     mode: TransferModeType = "cloud"
     ttl_hours: int = Field(default=24, ge=1, le=168)
     max_downloads: int = Field(default=5, ge=1, le=100)
+    enable_short_code: bool = True
+    password: str | None = Field(default=None, min_length=4, max_length=128)
 
 
 class TransferCreateResponse(BaseModel):
@@ -24,6 +26,21 @@ class TransferCreateResponse(BaseModel):
     created_at: datetime
     sender_token: str
     recipient_token: str
+    share_url: str
+    short_code: str | None = None
+    short_code_expires_at: datetime | None = None
+    requires_password: bool = False
+
+
+class ResolveShortCodeRequest(BaseModel):
+    short_code: str = Field(min_length=4, max_length=16)
+
+
+class ResolveShortCodeResponse(BaseModel):
+    transfer_id: uuid.UUID
+    recipient_token: str
+    requires_password: bool
+    expires_at: datetime
 
 
 class RegisterFileItemRequest(BaseModel):
@@ -101,6 +118,11 @@ class TransferDetailsResponse(BaseModel):
     status: str
     max_downloads: int
     download_count: int
+    file_count: int
+    requires_password: bool
+    password_verified: bool
+    short_code: str | None = None
+    short_code_expires_at: datetime | None = None
     expires_at: datetime
     created_at: datetime
     files: list[TransferFileSummary]

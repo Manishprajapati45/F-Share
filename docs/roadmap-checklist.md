@@ -32,9 +32,9 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Add end-to-end transfer tests (12/12 Pytest, 11/11 Flutter tests, and live MinIO + PostgreSQL roundtrip)
 
 ## Phase 6: Sharing Links, QR Codes, and Transfer Codes
-- [ ] Generate unguessable share links, QR code UI, and rate-limited short transfer codes
-- [ ] Implement recipient preview screen + explicit Accept / Reject flow
-- [ ] Add optional password protection, expiry, and download-count limits
+- [x] Generate unguessable share links, QR code UI (`qr_flutter`), and rate-limited short transfer codes (`POST /api/v1/transfers/resolve-code`)
+- [x] Implement recipient preview screen + explicit Accept / Reject flow with filename privacy when password-locked
+- [x] Add optional scrypt password protection, brute-force lockout, short-code expiry, and download-count limits (15/15 Pytest, 11/11 Flutter tests)
 
 ## Phase 7: Real-Time Transfer Progress
 - [ ] Implement authenticated WebSocket endpoint (`WS /api/v1/transfers/{id}/events`)

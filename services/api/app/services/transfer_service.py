@@ -9,7 +9,17 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.filename_utils import is_valid_sha256_hex, sanitize_filename
-from app.core.security import generate_secret_token, hash_token, verify_token
+from app.core.security import (
+    create_scoped_recipient_claim,
+    generate_secret_token,
+    generate_short_code,
+    hash_password,
+    hash_token,
+    normalize_short_code,
+    verify_password,
+    verify_scoped_recipient_claim,
+    verify_token,
+)
 from app.models.entities import Transfer, TransferEvent, TransferFile
 from app.schemas.transfers import (
     CompleteTransferRequest,
@@ -29,6 +39,17 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _allocate_unique_short_code(db: Session) -> str:
+    for _ in range(10):
+        candidate = generate_short_code(6)
+        exists = db.execute(
+            select(Transfer.id).where(Transfer.short_code == candidate)
+        ).scalar_one_or_none()
+        if exists is None:
+            return candidate
+    return generate_short_code(8)
+
+
 def create_transfer_session(
     db: Session,
     settings: Settings,
@@ -42,11 +63,25 @@ def create_transfer_session(
     now = datetime.now(UTC)
     expires_at = now + timedelta(hours=payload.ttl_hours)
 
+    short_code: str | None = None
+    short_code_expires_at: datetime | None = None
+    if payload.enable_short_code:
+        short_code = _allocate_unique_short_code(db)
+        short_code_expires_at = min(
+            expires_at,
+            now + timedelta(minutes=settings.short_code_ttl_minutes),
+        )
+
+    password_digest = hash_password(payload.password) if payload.password else None
+
     transfer = Transfer(
         device_id=device_id,
         sender_label=payload.sender_label.strip(),
         sender_token_hash=hash_token(sender_token, settings.token_pepper),
         recipient_token_hash=hash_token(recipient_token, settings.token_pepper),
+        short_code=short_code,
+        short_code_expires_at=short_code_expires_at,
+        password_hash=password_digest,
         mode=payload.mode,
         status="created",
         max_downloads=payload.max_downloads,
@@ -63,6 +98,8 @@ def create_transfer_session(
                 "mode": transfer.mode,
                 "max_downloads": transfer.max_downloads,
                 "ttl_hours": payload.ttl_hours,
+                "has_short_code": short_code is not None,
+                "requires_password": password_digest is not None,
             },
         )
     )
@@ -80,7 +117,7 @@ def authorize_transfer_access(
     require_sender: bool = False,
     require_recipient: bool = False,
 ) -> tuple[Transfer, Literal["sender", "recipient"]]:
-    """Load transfer, verify token role, and enforce expiry/revocation state."""
+    """Load transfer, verify token role (direct or short-code claim), and enforce expiry."""
     stmt = (
         select(Transfer)
         .options(selectinload(Transfer.files), selectinload(Transfer.events))
@@ -95,7 +132,14 @@ def authorize_transfer_access(
         )
 
     is_sender = verify_token(raw_token, transfer.sender_token_hash, settings.token_pepper)
-    is_recipient = verify_token(raw_token, transfer.recipient_token_hash, settings.token_pepper)
+    is_recipient = verify_token(
+        raw_token, transfer.recipient_token_hash, settings.token_pepper
+    ) or verify_scoped_recipient_claim(
+        raw_token=raw_token,
+        transfer_id=transfer.id,
+        token_version=transfer.token_version,
+        secret_key=settings.secret_key,
+    )
 
     if not is_sender and not is_recipient:
         raise AppError(
@@ -334,6 +378,111 @@ def complete_transfer_upload(
     return transfer
 
 
+def verify_transfer_password_if_needed(
+    db: Session,
+    settings: Settings,
+    transfer: Transfer,
+    password: str | None,
+    *,
+    required: bool,
+) -> bool:
+    """Verify optional transfer password with brute-force lockout protection."""
+    if transfer.password_hash is None:
+        return True
+
+    if transfer.failed_password_attempts >= settings.max_password_attempts:
+        raise AppError(
+            status_code=status.HTTP_423_LOCKED,
+            code="transfer_password_locked",
+            message=(
+                "Too many incorrect password attempts. Ask the sender to create a new transfer."
+            ),
+        )
+
+    if not password:
+        if required:
+            raise AppError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="password_required",
+                message="This transfer is protected by a password.",
+            )
+        return False
+
+    if not verify_password(password, transfer.password_hash):
+        transfer.failed_password_attempts += 1
+        db.add(
+            TransferEvent(
+                transfer_id=transfer.id,
+                event_type="password_failed",
+                safe_metadata={"attempts": transfer.failed_password_attempts},
+            )
+        )
+        db.commit()
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="invalid_transfer_password",
+            message="Incorrect transfer password.",
+        )
+
+    if transfer.failed_password_attempts > 0:
+        transfer.failed_password_attempts = 0
+        db.commit()
+    return True
+
+
+def resolve_short_code_session(
+    db: Session,
+    settings: Settings,
+    raw_short_code: str,
+) -> tuple[Transfer, str]:
+    """Resolve an active short transfer code into a revocable, short-lived recipient claim."""
+    normalized = normalize_short_code(raw_short_code)
+    stmt = select(Transfer).where(Transfer.short_code == normalized)
+    transfer = db.execute(stmt).scalar_one_or_none()
+
+    if transfer is None or transfer.status in {"revoked", "rejected"}:
+        raise AppError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="short_code_not_found",
+            message="Short transfer code is invalid or no longer active.",
+        )
+
+    now = datetime.now(UTC)
+    if transfer.status == "expired" or _ensure_utc(transfer.expires_at) <= now:
+        raise AppError(
+            status_code=status.HTTP_410_GONE,
+            code="transfer_expired",
+            message="This transfer has expired.",
+        )
+    if (
+        transfer.short_code_expires_at is None
+        or _ensure_utc(transfer.short_code_expires_at) <= now
+    ):
+        raise AppError(
+            status_code=status.HTTP_410_GONE,
+            code="short_code_expired",
+            message="Short transfer code has expired; ask the sender for the full link.",
+        )
+    if transfer.status not in {"ready", "accepted"}:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="transfer_not_ready",
+            message="Sender has not finished uploading files for this code yet.",
+        )
+
+    claim_exp = min(
+        _ensure_utc(transfer.expires_at),
+        now + timedelta(minutes=settings.short_code_ttl_minutes),
+    )
+    claim_token = create_scoped_recipient_claim(
+        transfer_id=transfer.id,
+        token_version=transfer.token_version,
+        expires_at_epoch=int(claim_exp.timestamp()),
+        secret_key=settings.secret_key,
+    )
+    return transfer, claim_token
+
+
 def respond_to_transfer(
     db: Session,
     settings: Settings,
@@ -341,6 +490,7 @@ def respond_to_transfer(
     raw_token: str,
     *,
     decision: Literal["accepted", "rejected"],
+    password: str | None = None,
 ) -> Transfer:
     """Record explicit recipient acceptance or rejection before downloads."""
     transfer, _ = authorize_transfer_access(
@@ -350,8 +500,12 @@ def respond_to_transfer(
         raw_token,
         require_recipient=True,
     )
+    if decision == "accepted":
+        verify_transfer_password_if_needed(
+            db, settings, transfer, password, required=True
+        )
 
-    allowed_states = {"ready", "accepted"} if decision == "accepted" else {"ready", "accepted"}
+    allowed_states = {"ready", "accepted"}
     if transfer.status not in allowed_states:
         raise AppError(
             status_code=status.HTTP_409_CONFLICT,
@@ -378,6 +532,8 @@ def authorize_downloads(
     storage: StoragePort,
     transfer_id: uuid.UUID,
     raw_token: str,
+    *,
+    password: str | None = None,
 ) -> tuple[Transfer, list[DownloadFileAuthorization]]:
     """Issue short-lived presigned GET URLs only after explicit recipient acceptance."""
     transfer, _ = authorize_transfer_access(
@@ -387,6 +543,7 @@ def authorize_downloads(
         raw_token,
         require_recipient=True,
     )
+    verify_transfer_password_if_needed(db, settings, transfer, password, required=True)
     if transfer.status != "accepted":
         raise AppError(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -457,6 +614,8 @@ def revoke_transfer_session(
     storage.delete_objects(object_keys)
 
     transfer.status = "revoked"
+    transfer.short_code = None
+    transfer.token_version += 1
     db.add(
         TransferEvent(
             transfer_id=transfer.id,

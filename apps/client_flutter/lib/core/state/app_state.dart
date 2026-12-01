@@ -31,6 +31,7 @@ class AppState extends ChangeNotifier {
 
   TransferSession? _latestCompletedShare;
   TransferSession? _inspectedIncomingTransfer;
+  String? _incomingPassword;
   String? _lastSavedDirectory;
 
   final List<TransferFileItem> _stagedSendFiles = [];
@@ -181,7 +182,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// Uploads all staged files (that have local paths) directly to S3/MinIO via FastAPI auth.
-  Future<TransferSession?> startCloudUpload() async {
+  Future<TransferSession?> startCloudUpload({
+    bool enableShortCode = true,
+    String? password,
+  }) async {
     final filesToSend =
         _stagedSendFiles.where((f) => f.localPath != null).toList();
     if (filesToSend.isEmpty) {
@@ -214,6 +218,8 @@ class AppState extends ChangeNotifier {
             : TransferMode.cloud,
         ttlHours: _cloudExpiryHours,
         maxDownloads: _maxDownloads,
+        enableShortCode: enableShortCode,
+        password: password,
       );
       _isCloudBackendConnected = true;
       _cancelTokens[session.id] = cancelToken;
@@ -268,6 +274,9 @@ class AppState extends ChangeNotifier {
       final finalShare = completed.copyWith(
         status: TransferStatus.completed,
         shareUrl: session.shareUrl,
+        shortCode: session.shortCode,
+        shortCodeExpiresAt: session.shortCodeExpiresAt,
+        requiresPassword: session.requiresPassword,
       );
 
       _activeTransfers.removeWhere((t) => t.id == session!.id);
@@ -300,10 +309,70 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Inspects incoming transfer from a short code, share link, or transfer ID + token.
+  Future<TransferSession?> inspectIncomingByInput({
+    required String rawInput,
+    String? manualToken,
+    String? password,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      String transferId;
+      String token;
+      if (looksLikeShortCode(rawInput)) {
+        final resolved = await _cloudClient.resolveShortCode(rawInput);
+        transferId = resolved.transferId;
+        token = resolved.recipientToken;
+      } else {
+        final parsed = parseShareInput(rawInput, fallbackToken: manualToken);
+        if (parsed == null) {
+          _lastError =
+              'Enter a 6-character code, paste a share link (?token=...), or provide Transfer ID + Token.';
+          return null;
+        }
+        transferId = parsed.transferId;
+        token = parsed.token;
+      }
+
+      final session = await _cloudClient.inspectTransfer(
+        transferId: transferId,
+        token: token,
+        password: password,
+      );
+      _isCloudBackendConnected = true;
+      _inspectedIncomingTransfer = session;
+      _incomingPassword =
+          session.passwordVerified ? password : null;
+      return session;
+    } catch (e) {
+      _lastError = e.toString();
+      _inspectedIncomingTransfer = null;
+      _incomingPassword = null;
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Unlocks a password-protected incoming transfer and fetches its file list.
+  Future<TransferSession?> unlockIncomingTransfer(String password) async {
+    final incoming = _inspectedIncomingTransfer;
+    if (incoming == null || incoming.recipientToken == null) return null;
+    return inspectIncomingTransfer(
+      transferId: incoming.id,
+      token: incoming.recipientToken!,
+      password: password,
+    );
+  }
+
   /// Fetches transfer metadata for recipient inspection before accepting.
   Future<TransferSession?> inspectIncomingTransfer({
     required String transferId,
     required String token,
+    String? password,
   }) async {
     _isBusy = true;
     _lastError = null;
@@ -312,14 +381,39 @@ class AppState extends ChangeNotifier {
       final session = await _cloudClient.inspectTransfer(
         transferId: transferId,
         token: token,
+        password: password,
       );
       _isCloudBackendConnected = true;
       _inspectedIncomingTransfer = session;
+      _incomingPassword = session.passwordVerified ? password : null;
       return session;
     } catch (e) {
       _lastError = e.toString();
       _inspectedIncomingTransfer = null;
+      _incomingPassword = null;
       return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> revokeLatestShare() async {
+    final latest = _latestCompletedShare;
+    if (latest == null || latest.senderToken == null) return false;
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      await _cloudClient.revokeTransfer(
+        transferId: latest.id,
+        senderToken: latest.senderToken!,
+      );
+      _latestCompletedShare = null;
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
     } finally {
       _isBusy = false;
       notifyListeners();
@@ -374,11 +468,13 @@ class AppState extends ChangeNotifier {
       await _cloudClient.acceptTransfer(
         transferId: incoming.id,
         recipientToken: incoming.recipientToken!,
+        password: _incomingPassword,
       );
 
       final authorizedFiles = await _cloudClient.authorizeDownloads(
         transferId: incoming.id,
         recipientToken: incoming.recipientToken!,
+        password: _incomingPassword,
       );
 
       final activeEntry = incoming.copyWith(

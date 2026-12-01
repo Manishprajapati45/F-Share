@@ -62,7 +62,16 @@ class Transfer(Base):
     short_code: Mapped[str | None] = mapped_column(
         String(16), unique=True, index=True, nullable=True
     )
+    short_code_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    failed_password_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="cloud")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="created", index=True)
     max_downloads: Mapped[int] = mapped_column(Integer, nullable=False, default=5)

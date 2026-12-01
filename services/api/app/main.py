@@ -33,6 +33,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "Content-Type",
             "X-Device-ID",
             "X-Request-ID",
+            "X-Transfer-Password",
             "X-Transfer-Token",
         ],
     )

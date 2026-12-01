@@ -34,9 +34,13 @@ class Settings(BaseSettings):
     token_pepper: str = "dev-only-insecure-pepper-override-in-env"
 
     # Transfer limits
+    public_share_base_url: str = "http://localhost:8000"
     max_file_size_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GiB
     max_files_per_transfer: int = 25
     default_transfer_ttl_hours: int = 24
+    short_code_ttl_minutes: int = 30
+    max_password_attempts: int = 5
+    resolve_code_rate_limit: int = 10
     presigned_url_ttl_seconds: int = 900
     multipart_threshold_bytes: int = 16 * 1024 * 1024  # 16 MiB
     multipart_chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB

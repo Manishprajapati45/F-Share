@@ -83,11 +83,14 @@ class TransferSession {
     this.expiresAt,
     this.shareUrl,
     this.shortCode,
+    this.shortCodeExpiresAt,
     this.senderToken,
     this.recipientToken,
     this.maxDownloads = 5,
     this.downloadCount = 0,
+    this.fileCount = 0,
     this.requiresPassword = false,
+    this.passwordVerified = true,
     this.errorMessage,
   });
 
@@ -101,11 +104,14 @@ class TransferSession {
   final DateTime? expiresAt;
   final String? shareUrl;
   final String? shortCode;
+  final DateTime? shortCodeExpiresAt;
   final String? senderToken;
   final String? recipientToken;
   final int maxDownloads;
   final int downloadCount;
+  final int fileCount;
   final bool requiresPassword;
+  final bool passwordVerified;
   final String? errorMessage;
 
   TransferSession copyWith({
@@ -113,7 +119,11 @@ class TransferSession {
     TransferStatus? status,
     String? shareUrl,
     String? shortCode,
+    DateTime? shortCodeExpiresAt,
     int? downloadCount,
+    int? fileCount,
+    bool? requiresPassword,
+    bool? passwordVerified,
     String? errorMessage,
   }) {
     return TransferSession(
@@ -127,11 +137,14 @@ class TransferSession {
       expiresAt: expiresAt,
       shareUrl: shareUrl ?? this.shareUrl,
       shortCode: shortCode ?? this.shortCode,
+      shortCodeExpiresAt: shortCodeExpiresAt ?? this.shortCodeExpiresAt,
       senderToken: senderToken,
       recipientToken: recipientToken,
       maxDownloads: maxDownloads,
       downloadCount: downloadCount ?? this.downloadCount,
-      requiresPassword: requiresPassword,
+      fileCount: fileCount ?? this.fileCount,
+      requiresPassword: requiresPassword ?? this.requiresPassword,
+      passwordVerified: passwordVerified ?? this.passwordVerified,
       errorMessage: errorMessage ?? this.errorMessage,
     );
   }

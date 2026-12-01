@@ -143,7 +143,10 @@ class CloudApiClient {
     TransferMode mode = TransferMode.cloud,
     int ttlHours = 24,
     int maxDownloads = 5,
+    bool enableShortCode = true,
+    String? password,
   }) async {
+    final trimmedPassword = password?.trim();
     final resp = await _client.post(
       _uri('/api/v1/transfers'),
       headers: const {'Content-Type': 'application/json'},
@@ -152,11 +155,15 @@ class CloudApiClient {
         'mode': mode == TransferMode.hybrid ? 'hybrid' : 'cloud',
         'ttl_hours': ttlHours,
         'max_downloads': maxDownloads,
+        'enable_short_code': enableShortCode,
+        if (trimmedPassword != null && trimmedPassword.isNotEmpty)
+          'password': trimmedPassword,
       }),
     );
     final data = _decodeJsonOrThrow(resp);
     final id = data['transfer_id'] as String;
     final recToken = data['recipient_token'] as String;
+    final shortCodeExp = data['short_code_expires_at'] as String?;
     return TransferSession(
       id: id,
       direction: TransferDirection.send,
@@ -169,7 +176,26 @@ class CloudApiClient {
       senderToken: data['sender_token'] as String,
       recipientToken: recToken,
       maxDownloads: data['max_downloads'] as int? ?? maxDownloads,
-      shareUrl: '$_baseUrl/t/$id?token=$recToken',
+      shareUrl: data['share_url'] as String? ?? '$_baseUrl/t/$id?token=$recToken',
+      shortCode: data['short_code'] as String?,
+      shortCodeExpiresAt:
+          shortCodeExp != null ? DateTime.parse(shortCodeExp) : null,
+      requiresPassword: data['requires_password'] as bool? ?? false,
+    );
+  }
+
+  Future<({String transferId, String recipientToken, bool requiresPassword})>
+      resolveShortCode(String shortCode) async {
+    final resp = await _client.post(
+      _uri('/api/v1/transfers/resolve-code'),
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode({'short_code': shortCode.trim()}),
+    );
+    final data = _decodeJsonOrThrow(resp);
+    return (
+      transferId: data['transfer_id'] as String,
+      recipientToken: data['recipient_token'] as String,
+      requiresPassword: data['requires_password'] as bool? ?? false,
     );
   }
 
@@ -375,10 +401,15 @@ class CloudApiClient {
   Future<TransferSession> inspectTransfer({
     required String transferId,
     required String token,
+    String? password,
   }) async {
     final resp = await _client.get(
       _uri('/api/v1/transfers/$transferId'),
-      headers: {'Authorization': 'Bearer $token'},
+      headers: {
+        'Authorization': 'Bearer $token',
+        if (password != null && password.isNotEmpty)
+          'X-Transfer-Password': password,
+      },
     );
     final data = _decodeJsonOrThrow(resp);
     final role = data['role'] as String?;
@@ -394,10 +425,15 @@ class CloudApiClient {
   Future<void> acceptTransfer({
     required String transferId,
     required String recipientToken,
+    String? password,
   }) async {
     final resp = await _client.post(
       _uri('/api/v1/transfers/$transferId/accept'),
-      headers: {'Authorization': 'Bearer $recipientToken'},
+      headers: {
+        'Authorization': 'Bearer $recipientToken',
+        if (password != null && password.isNotEmpty)
+          'X-Transfer-Password': password,
+      },
     );
     _decodeJsonOrThrow(resp);
   }
@@ -416,10 +452,15 @@ class CloudApiClient {
   Future<List<DownloadFileInstruction>> authorizeDownloads({
     required String transferId,
     required String recipientToken,
+    String? password,
   }) async {
     final resp = await _client.post(
       _uri('/api/v1/transfers/$transferId/download-authorizations'),
-      headers: {'Authorization': 'Bearer $recipientToken'},
+      headers: {
+        'Authorization': 'Bearer $recipientToken',
+        if (password != null && password.isNotEmpty)
+          'X-Transfer-Password': password,
+      },
     );
     final data = _decodeJsonOrThrow(resp);
     final list = data['files'] as List<dynamic>;
@@ -548,6 +589,10 @@ class CloudApiClient {
       expiresAt: DateTime.parse(data['expires_at'] as String),
       maxDownloads: data['max_downloads'] as int? ?? 5,
       downloadCount: data['download_count'] as int? ?? 0,
+      fileCount: data['file_count'] as int? ?? filesList.length,
+      requiresPassword: data['requires_password'] as bool? ?? false,
+      passwordVerified: data['password_verified'] as bool? ?? true,
+      shortCode: data['short_code'] as String?,
       senderToken: senderToken,
       recipientToken: recipientToken,
       shareUrl: recipientToken != null

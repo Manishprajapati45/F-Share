@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/navigation/app_destinations.dart';
 import '../../core/state/app_state.dart';
@@ -18,6 +19,13 @@ class QrShareScreen extends StatelessWidget {
     );
   }
 
+  String _formatShortCode(String code) {
+    if (code.length == 6) {
+      return '${code.substring(0, 3)}-${code.substring(3)}';
+    }
+    return code;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -29,9 +37,9 @@ class QrShareScreen extends StatelessWidget {
         SectionHeader(
           title: 'QR Code & Link Sharing',
           subtitle:
-              'Share your high-entropy transfer link or recipient token.',
+              'Scan the QR code, share the expiring link, or read out the short transfer code.',
           trailing: StatusBadge(
-            label: latest != null ? 'Link Ready' : 'QR UI: Phase 6',
+            label: latest != null ? 'Share Active' : 'Waiting for Upload',
             icon: Icons.qr_code_2_rounded,
             color: latest != null ? scheme.primary : scheme.outline,
           ),
@@ -48,7 +56,8 @@ class QrShareScreen extends StatelessWidget {
                       width: 196,
                       height: 196,
                       decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                        color: scheme.surfaceContainerHighest
+                            .withValues(alpha: 0.55),
                         borderRadius: BorderRadius.circular(24),
                         border: Border.all(
                           color: scheme.outlineVariant,
@@ -66,7 +75,10 @@ class QrShareScreen extends StatelessWidget {
                           const SizedBox(height: 8),
                           Text(
                             'QR rendered on upload',
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelMedium
+                                ?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
                           ),
@@ -82,7 +94,7 @@ class QrShareScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Upload a file from Send Files to generate a share link and recipient token (QR rendering & short codes follow in Phase 6).',
+                      'Upload one or more files from Send Files to generate a scannable QR code, unguessable link, and short transfer code.',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
@@ -103,35 +115,115 @@ class QrShareScreen extends StatelessWidget {
         else
           AppCard(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Text(
-                  'Transfer Ready (${latest.files.length} file(s), ${formatBytes(latest.totalBytes)})',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    StatusBadge(
+                      label:
+                          '${latest.files.length} file(s) • ${formatBytes(latest.totalBytes)}',
+                      icon: Icons.folder_zip_outlined,
+                    ),
+                    if (latest.requiresPassword)
+                      StatusBadge(
+                        label: 'Password Protected',
+                        icon: Icons.lock_outline_rounded,
+                        color: scheme.tertiary,
                       ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                if (latest.shareUrl != null) ...[
-                  SelectableText(latest.shareUrl!),
-                  const SizedBox(height: 10),
-                  FilledButton.icon(
-                    onPressed: () =>
-                        _copy(context, 'Share link', latest.shareUrl!),
+                const SizedBox(height: 20),
+                if (latest.shareUrl != null)
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: scheme.outlineVariant),
+                    ),
+                    child: QrImageView(
+                      data: latest.shareUrl!,
+                      version: QrVersions.auto,
+                      size: 210,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                if (latest.shortCode != null) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    'Short Transfer Code',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                  const SizedBox(height: 6),
+                  SelectableText(
+                    _formatShortCode(latest.shortCode!),
+                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 4,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _copy(
+                      context,
+                      'Short code',
+                      latest.shortCode!,
+                    ),
                     icon: const Icon(Icons.copy_rounded),
-                    label: const Text('Copy Share Link'),
+                    label: const Text('Copy Short Code'),
                   ),
                 ],
-                const SizedBox(height: 14),
-                Text(
-                  'Transfer ID: ${latest.id}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                if (latest.recipientToken != null)
-                  Text(
-                    'Recipient Token: ${latest.recipientToken}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                const SizedBox(height: 20),
+                if (latest.shareUrl != null) ...[
+                  SelectableText(
+                    latest.shareUrl!,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                   ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () => _copy(
+                          context,
+                          'Share link',
+                          latest.shareUrl!,
+                        ),
+                        icon: const Icon(Icons.link_rounded),
+                        label: const Text('Copy Share Link'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: appState.isBusy
+                            ? null
+                            : () async {
+                                final ok = await appState.revokeLatestShare();
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? 'Transfer revoked and deleted from storage.'
+                                          : 'Could not revoke transfer.',
+                                    ),
+                                  ),
+                                );
+                              },
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: const Text('Revoke Link'),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
