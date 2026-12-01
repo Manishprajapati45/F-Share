@@ -14,7 +14,8 @@ A cross-platform file-sharing application supporting **Cloud/Server transfers** 
   - Phase 7 — Real-Time Transfer Progress (Authenticated WebSockets, byte-accurate progress, polling fallback)
   - Phase 8 — Local Device Discovery (mDNS/DNS-SD via Bonsoir + macOS/iOS/Android permissions)
   - Phase 9 — Direct LAN File Transfer (HTTPS over LAN, TLS fingerprint pinning, Hybrid route prompt)
-- **Next Phase:** Phase 10 — Security Hardening, Full Testing & Production Deployment
+  - Phase 10 — Security Hardening, Full Testing & Production Deployment (`21/21` Pytest, `19/19` Flutter, `3/3` repo checks, live Docker/MinIO verified)
+- **Status:** All 10 planned phases implemented (native macOS/iOS/Android/Windows/Linux release compilation requires target-platform SDKs/Xcode)
 - **Architecture Strategy:** Cloud-first MVP, followed by Nearby LAN discovery and direct encrypted LAN transfer, unified under a clean transfer engine.
 
 See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.
@@ -53,4 +54,5 @@ See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-
 - [Initial API Contract](docs/api.md)
 - [Threat Model & Security Controls](docs/threat-model.md)
 - [Implementation Checklist](docs/roadmap-checklist.md)
+- [Deployment & Platform Build Guide](docs/deployment.md)
 - [ADR 0001: Cloud-First MVP & Stack Decisions](docs/decisions/0001-cloud-first-and-stack.md)

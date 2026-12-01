@@ -8,7 +8,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.core.filename_utils import is_valid_sha256_hex, sanitize_filename
+from app.core.filename_utils import (
+    is_valid_mime_type,
+    is_valid_sha256_hex,
+    sanitize_filename,
+)
 from app.core.security import (
     create_scoped_recipient_claim,
     generate_secret_token,
@@ -231,6 +235,12 @@ def register_transfer_files(
                 code="file_too_large",
                 message="File exceeds maximum allowed size limit.",
                 details={"max_file_size_bytes": settings.max_file_size_bytes},
+            )
+        if not is_valid_mime_type(item.mime_type):
+            raise AppError(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code="invalid_mime_type",
+                message="File MIME type must follow standard type/subtype format.",
             )
         if item.sha256 is not None and not is_valid_sha256_hex(item.sha256):
             raise AppError(
@@ -474,10 +484,7 @@ def resolve_short_code_session(
             code="transfer_expired",
             message="This transfer has expired.",
         )
-    if (
-        transfer.short_code_expires_at is None
-        or _ensure_utc(transfer.short_code_expires_at) <= now
-    ):
+    if transfer.short_code_expires_at is None or _ensure_utc(transfer.short_code_expires_at) <= now:
         raise AppError(
             status_code=status.HTTP_410_GONE,
             code="short_code_expired",
@@ -521,9 +528,7 @@ def respond_to_transfer(
         require_recipient=True,
     )
     if decision == "accepted":
-        verify_transfer_password_if_needed(
-            db, settings, transfer, password, required=True
-        )
+        verify_transfer_password_if_needed(db, settings, transfer, password, required=True)
 
     allowed_states = {"ready", "accepted"}
     if transfer.status not in allowed_states:

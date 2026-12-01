@@ -52,6 +52,6 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Implement Hybrid mode route recommendation without silent fallback (`19/19` Flutter tests passing)
 
 ## Phase 10: Security, Testing, and Deployment
-- [ ] Add rate limiting, MIME/signature checks, cleanup background worker, and Nginx TLS config
-- [ ] Run full Pytest + Flutter + integration test suite
-- [ ] Prepare platform build checklists (macOS, Android, Windows, Linux, iOS) & production deployment guide
+- [x] Add rate limiting, MIME/signature checks, cleanup background worker, and Nginx TLS config
+- [x] Run full Pytest (`21/21`), Flutter (`19/19`), repo (`3/3`), and live Docker + MinIO E2E smoke checks
+- [x] Prepare platform build checklists (`macOS`, `Android`, `Windows`, `Linux`, `iOS`) & production deployment guide (`docs/deployment.md`)

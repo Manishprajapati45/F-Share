@@ -124,6 +124,7 @@ def _serialize_transfer_details(
     summary="Create a transfer session",
 )
 def create_transfer(
+    request: Request,
     payload: TransferCreateRequest,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -131,6 +132,12 @@ def create_transfer(
     authorization: Annotated[str | None, Header()] = None,
 ) -> TransferCreateResponse:
     """Create a new guest or device-associated transfer session."""
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(
+        f"create_transfer:{client_ip}",
+        max_requests=settings.create_transfer_rate_limit,
+        window_seconds=60,
+    )
     verified_device_id: uuid.UUID | None = None
     if x_device_id is not None:
         raw_device_token = extract_bearer_token(authorization=authorization)
@@ -243,9 +250,7 @@ def get_transfer(
         password_verified = verify_transfer_password_if_needed(
             db, settings, transfer, x_transfer_password, required=False
         )
-    return _serialize_transfer_details(
-        transfer, role, password_verified=password_verified
-    )
+    return _serialize_transfer_details(transfer, role, password_verified=password_verified)
 
 
 @router.post(

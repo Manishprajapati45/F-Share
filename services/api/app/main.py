@@ -1,3 +1,8 @@
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -6,6 +11,23 @@ from app.api.router import api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import SecurityAndRequestContextMiddleware, configure_logging
+from app.db.session import get_session_factory
+from app.services.cleanup_service import cleanup_expired_transfers
+from app.services.storage_service import get_storage_service
+
+logger = logging.getLogger("fileshare.lifespan")
+
+
+async def _cleanup_loop(settings: Settings) -> None:
+    factory = get_session_factory(settings)
+    storage = get_storage_service(settings)
+    while True:
+        await asyncio.sleep(settings.cleanup_interval_seconds)
+        try:
+            with factory() as db:
+                cleanup_expired_transfers(db, storage)
+        except Exception:
+            logger.exception("Scheduled cleanup iteration failed")
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -13,11 +35,25 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     settings = custom_settings or get_settings()
     configure_logging(settings.app_env)
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        task: asyncio.Task[None] | None = None
+        if settings.app_env != "test":
+            task = asyncio.create_task(_cleanup_loop(settings))
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         docs_url="/docs" if settings.app_env != "production" else None,
         redoc_url="/redoc" if settings.app_env != "production" else None,
+        lifespan=lifespan,
     )
 
     if custom_settings is not None:

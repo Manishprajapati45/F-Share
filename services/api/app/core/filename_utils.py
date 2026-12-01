@@ -1,8 +1,9 @@
 import re
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1F\x7F]")
-_SAFE_HEADER_CHARS_RE = re.compile(r'[^A-Za-z0-9._ -]')
+_SAFE_HEADER_CHARS_RE = re.compile(r"[^A-Za-z0-9._ -]")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_MIME_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]{1,64}/[A-Za-z0-9!#$&^_.+-]{1,128}$")
 
 RISKY_EXTENSIONS = frozenset(
     {
@@ -56,3 +57,8 @@ def is_valid_sha256_hex(digest: str | None) -> bool:
     if digest is None:
         return False
     return bool(_SHA256_RE.match(digest.lower().strip()))
+
+
+def is_valid_mime_type(mime_type: str) -> bool:
+    """Validate strict type/subtype MIME token structure without trusting it for execution."""
+    return bool(_MIME_RE.match(mime_type.strip()))

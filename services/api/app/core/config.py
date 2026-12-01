@@ -5,15 +5,20 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
-_DEFAULT_ENV_FILE = _REPO_ROOT / ".env"
+
+def _resolve_env_file() -> str:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / ".env"
+        if candidate.is_file():
+            return str(candidate)
+    return ".env"
 
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables or root .env."""
 
     model_config = SettingsConfigDict(
-        env_file=str(_DEFAULT_ENV_FILE) if _DEFAULT_ENV_FILE.exists() else ".env",
+        env_file=_resolve_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -40,7 +45,9 @@ class Settings(BaseSettings):
     default_transfer_ttl_hours: int = 24
     short_code_ttl_minutes: int = 30
     max_password_attempts: int = 5
+    create_transfer_rate_limit: int = 30
     resolve_code_rate_limit: int = 10
+    cleanup_interval_seconds: int = 300
     presigned_url_ttl_seconds: int = 900
     multipart_threshold_bytes: int = 16 * 1024 * 1024  # 16 MiB
     multipart_chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB

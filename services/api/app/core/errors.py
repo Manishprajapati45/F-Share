@@ -41,9 +41,7 @@ def _error_json(
     message: str,
     details: dict[str, Any] | None = None,
 ) -> JSONResponse:
-    payload = ErrorResponse(
-        error=ErrorBody(code=code, message=message, details=details or {})
-    )
+    payload = ErrorResponse(error=ErrorBody(code=code, message=message, details=details or {}))
     return JSONResponse(status_code=status_code, content=payload.model_dump())
 
 
