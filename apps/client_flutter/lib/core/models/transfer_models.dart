@@ -171,6 +171,7 @@ class DiscoveredPeer {
     required this.address,
     required this.port,
     required this.lastSeen,
+    this.fingerprint,
     this.isTrusted = false,
     this.isOnline = true,
   });
@@ -181,11 +182,15 @@ class DiscoveredPeer {
   final String address;
   final int port;
   final DateTime lastSeen;
+  final String? fingerprint;
   final bool isTrusted;
   final bool isOnline;
 
   DiscoveredPeer copyWith({
     String? displayName,
+    String? address,
+    int? port,
+    String? fingerprint,
     bool? isTrusted,
     bool? isOnline,
     DateTime? lastSeen,
@@ -194,9 +199,10 @@ class DiscoveredPeer {
       id: id,
       displayName: displayName ?? this.displayName,
       platform: platform,
-      address: address,
-      port: port,
+      address: address ?? this.address,
+      port: port ?? this.port,
       lastSeen: lastSeen ?? this.lastSeen,
+      fingerprint: fingerprint ?? this.fingerprint,
       isTrusted: isTrusted ?? this.isTrusted,
       isOnline: isOnline ?? this.isOnline,
     );

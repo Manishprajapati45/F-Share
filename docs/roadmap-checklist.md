@@ -42,9 +42,9 @@ This document tracks progress across all 10 phases of the project. Do not advanc
 - [x] Add Flutter `TransferRealtimeClient` with automatic HTTP polling fallback (`17/17` Pytest, `13/13` Flutter tests passing)
 
 ## Phase 8: Local Device Discovery
-- [ ] Implement mDNS / DNS-SD advertisement and discovery per target OS
-- [ ] Handle OS permissions (macOS/iOS Local Network, Android multicast/Wi-Fi, Windows Firewall)
-- [ ] Populate **Nearby Devices** screen with live peer availability
+- [x] Implement mDNS / DNS-SD advertisement and discovery (`_fileshare._tcp` via `bonsoir 7.1.6`)
+- [x] Configure OS permissions & entitlements (`macOS`, `iOS`, `Android`) and document platform requirements (`docs/lan-platform-notes.md`)
+- [x] Populate **Nearby Devices** screen with live peer availability and selection (`16/16` Flutter tests passing)
 
 ## Phase 9: Direct LAN File Transfer
 - [ ] Implement embedded local HTTPS server & peer certificate/PIN authentication

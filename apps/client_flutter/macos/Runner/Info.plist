@@ -28,5 +28,11 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>FileShare uses your local network to discover nearby devices and transfer files directly over Wi-Fi without uploading them to the cloud.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_fileshare._tcp</string>
+	</array>
 </dict>
 </plist>

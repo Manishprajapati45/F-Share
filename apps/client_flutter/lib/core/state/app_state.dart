@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/transfer_models.dart';
 import '../services/cloud_api_client.dart';
+import '../services/local_discovery_service.dart';
 import '../services/transfer_realtime_client.dart';
 import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
@@ -14,14 +15,22 @@ class AppState extends ChangeNotifier {
   AppState({
     CloudApiClient? cloudClient,
     TransferRealtimeClient? realtimeClient,
+    LocalDiscoveryService? localDiscovery,
   })  : _cloudClient =
             cloudClient ?? CloudApiClient(baseUrl: 'http://localhost:8000') {
     _realtimeClient =
         realtimeClient ?? TransferRealtimeClient(apiClient: _cloudClient);
+    _localDiscovery = localDiscovery ??
+        LocalDiscoveryService(
+          localDeviceId: 'dev_${DateTime.now().microsecondsSinceEpoch}',
+        );
   }
 
   final CloudApiClient _cloudClient;
   late final TransferRealtimeClient _realtimeClient;
+  late final LocalDiscoveryService _localDiscovery;
+  StreamSubscription<List<DiscoveredPeer>>? _peersSub;
+  DiscoveredPeer? _selectedLanPeer;
 
   ThemeMode _themeMode = ThemeMode.system;
   TransferMode _defaultMode = TransferMode.hybrid;
@@ -65,7 +74,12 @@ class AppState extends ChangeNotifier {
   int get maxDownloads => _maxDownloads;
   int get selectedDestinationIndex => _selectedDestinationIndex;
   bool get isCloudBackendConnected => _isCloudBackendConnected;
-  bool get isLocalDiscoveryActive => false;
+  bool get isLocalDiscoveryActive =>
+      _localDiscovery.status == DiscoveryStatus.active;
+  DiscoveryStatus get localDiscoveryStatus => _localDiscovery.status;
+  String? get localDiscoveryDetail => _localDiscovery.statusDetail;
+  DiscoveredPeer? get selectedLanPeer => _selectedLanPeer;
+  int get localListenPort => 53318;
   bool get isBusy => _isBusy;
   String? get lastError => _lastError;
   TransferSession? get latestCompletedShare => _latestCompletedShare;
@@ -694,7 +708,43 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    unawaited(_peersSub?.cancel());
+    unawaited(_localDiscovery.dispose());
     unawaited(_realtimeClient.dispose());
     super.dispose();
+  }
+
+  Future<void> startLocalDiscovery({String? fingerprint}) async {
+    await _peersSub?.cancel();
+    _peersSub = _localDiscovery.watchNearbyPeers().listen((peers) {
+      _nearbyPeers
+        ..clear()
+        ..addAll(peers);
+      notifyListeners();
+    });
+    try {
+      await _localDiscovery.start(
+        alias: _deviceName,
+        platformName: Platform.operatingSystem,
+        advertisePort: localListenPort,
+        fingerprint: fingerprint,
+      );
+    } catch (e) {
+      _lastError = e.toString();
+    }
+    notifyListeners();
+  }
+
+  Future<void> stopLocalDiscovery() async {
+    await _peersSub?.cancel();
+    _peersSub = null;
+    await _localDiscovery.stopDiscovery();
+    _nearbyPeers.clear();
+    notifyListeners();
+  }
+
+  void selectLanPeer(DiscoveredPeer? peer) {
+    _selectedLanPeer = peer;
+    notifyListeners();
   }
 }
