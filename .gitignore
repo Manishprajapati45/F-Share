@@ -34,5 +34,6 @@ apps/client_flutter/macos/Pods/
 # Local Docker / MinIO / DB volumes
 .data/
 
-# Built Android APKs (exceeds GitHub 100MB limit; distributed via GitHub Releases)
+# Built Android APKs & macOS DMGs (distributed via GitHub Releases)
 APK_OUTPUT/*.apk
+MAC_OUTPUT/*.dmg

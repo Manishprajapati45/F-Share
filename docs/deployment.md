@@ -110,7 +110,7 @@ The repository includes [ci.yml](../.github/workflows/ci.yml) (runs on every pus
    - `FileShare-android.apk` & `FileShare-android.aab`
    - `FileShare-windows-x64.zip`
    - `FileShare-linux-x64.tar.gz`
-   - `FileShare-macos.zip`
+   - `FileShare-macos.dmg` & `FileShare-macos.zip`
    - `FileShare-ios-unsigned.zip` (unsigned iOS bundle; TestFlight / App Store installation on iPhones requires Apple Developer signing in Xcode/App Store Connect)
 
 ### Release Build Commands (Target Host / CI)
