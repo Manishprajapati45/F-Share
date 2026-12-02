@@ -32,7 +32,7 @@ dependencies:
   bonsoir: ^7.1.6
   crypto: ^3.0.6
   cupertino_icons: ^1.0.8
-  file_picker: ^8.1.4
+  file_picker: ^13.4.1
   flutter:
     sdk: flutter
   http: ^1.2.2

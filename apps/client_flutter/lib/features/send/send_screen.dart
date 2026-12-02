@@ -37,14 +37,16 @@ class _SendScreenState extends State<SendScreen> {
   }
 
   Future<void> _pickRealFiles() async {
-    final result = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (result == null) return;
-    for (final picked in result.files) {
-      if (picked.path == null) continue;
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    for (final picked in files) {
+      final path = picked.path;
+      if (path == null) continue;
+      final sizeBytes = picked.lengthSync() ?? await picked.length() ?? 0;
       widget.appState.stageFile(
         name: picked.name,
-        sizeBytes: picked.size,
-        localPath: picked.path,
+        sizeBytes: sizeBytes,
+        localPath: path,
       );
     }
   }
