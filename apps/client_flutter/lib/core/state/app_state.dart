@@ -19,6 +19,33 @@ const String _defaultApiBaseUrl = String.fromEnvironment(
   defaultValue: 'http://localhost:8000',
 );
 
+String _resolveDefaultDeviceName() {
+  try {
+    final host = Platform.localHostname
+        .replaceFirst(RegExp(r'\.local\.?$'), '')
+        .trim();
+    if (host.isNotEmpty && host.toLowerCase() != 'localhost') {
+      return host;
+    }
+    switch (Platform.operatingSystem) {
+      case 'android':
+        return 'Android Phone';
+      case 'ios':
+        return 'iPhone';
+      case 'macos':
+        return 'Mac';
+      case 'windows':
+        return 'Windows PC';
+      case 'linux':
+        return 'Linux PC';
+      default:
+        return 'FileShare Device';
+    }
+  } catch (_) {
+    return 'FileShare Device';
+  }
+}
+
 class AppState extends ChangeNotifier {
   AppState({
     CloudApiClient? cloudClient,
@@ -50,7 +77,7 @@ class AppState extends ChangeNotifier {
 
   ThemeMode _themeMode = ThemeMode.system;
   TransferMode _defaultMode = TransferMode.hybrid;
-  String _deviceName = 'My Device';
+  String _deviceName = _resolveDefaultDeviceName();
   String _backendUrl = _defaultApiBaseUrl;
   bool _requireManualAccept = true;
   bool _warnRiskyFileTypes = true;
@@ -779,9 +806,15 @@ class AppState extends ChangeNotifier {
         });
       } catch (e) {
         _lastError = 'Could not bind local HTTPS listener: $e';
+        notifyListeners();
+        return;
       }
     } else if (_lanIdentity != null) {
       effectiveFingerprint ??= _lanIdentity!.fingerprintSha256;
+    }
+
+    if (startLanReceiver && _lanServer == null) {
+      return;
     }
 
     await _peersSub?.cancel();

@@ -76,12 +76,26 @@ class LocalLanServer {
   }) async {
     if (_server != null) return _server!.port;
 
-    final address = bindAddress ?? InternetAddress.anyIPv4;
-    final server = await HttpServer.bindSecure(
-      address,
-      port,
-      tlsIdentity.toSecurityContext(),
-    );
+    final context = tlsIdentity.toSecurityContext();
+    HttpServer server;
+    if (bindAddress != null) {
+      server = await HttpServer.bindSecure(bindAddress, port, context);
+    } else {
+      try {
+        server = await HttpServer.bindSecure(
+          InternetAddress.anyIPv6,
+          port,
+          context,
+          v6Only: false,
+        );
+      } on SocketException {
+        server = await HttpServer.bindSecure(
+          InternetAddress.anyIPv4,
+          port,
+          context,
+        );
+      }
+    }
     _server = server;
     server.listen(_handleRequest);
     return server.port;

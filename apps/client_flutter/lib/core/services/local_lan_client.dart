@@ -36,41 +36,68 @@ class LocalLanClient {
     return client;
   }
 
+  Uri _lanUri(
+    String host,
+    int port,
+    String path, {
+    Map<String, String>? queryParameters,
+  }) {
+    final cleanHost = host.split('%').first.trim();
+    return Uri(
+      scheme: 'https',
+      host: cleanHost,
+      port: port,
+      path: path,
+      queryParameters: queryParameters,
+    );
+  }
+
   Future<Map<String, dynamic>> verifyPeerEndpoint(DiscoveredPeer peer) async {
-    final client = _createPinnedClient(peer);
-    try {
-      final req = await client.getUrl(
-        Uri.parse('https://${peer.address}:${peer.port}/lan/v1/info'),
-      );
-      final resp = await req.close();
-      final body = jsonDecode(await utf8.decoder.bind(resp).join())
-          as Map<String, dynamic>;
-      if (resp.statusCode != 200) {
+    final result = await _verifyWithFallback(peer);
+    return result.info;
+  }
+
+  Future<({String resolvedAddress, Map<String, dynamic> info})>
+      _verifyWithFallback(DiscoveredPeer peer) async {
+    final candidates = <String>[peer.address, ...peer.fallbackAddresses];
+    SocketException? lastSocketError;
+
+    for (final addr in candidates) {
+      final client = _createPinnedClient(peer);
+      try {
+        final req = await client.getUrl(_lanUri(addr, peer.port, '/lan/v1/info'));
+        final resp = await req.close();
+        final body = jsonDecode(await utf8.decoder.bind(resp).join())
+            as Map<String, dynamic>;
+        if (resp.statusCode != 200) {
+          throw LanTransferException(
+            'peer_unreachable',
+            'Peer returned status ${resp.statusCode}.',
+          );
+        }
+        if (body['device_id'] != null && body['device_id'] != peer.id) {
+          throw LanTransferException(
+            'peer_identity_mismatch',
+            'Advertised peer ID did not match endpoint response.',
+          );
+        }
+        return (resolvedAddress: addr, info: body);
+      } on HandshakeException catch (e) {
         throw LanTransferException(
-          'peer_unreachable',
-          'Peer returned status ${resp.statusCode}.',
+          'tls_pinning_failed',
+          'Peer TLS certificate did not match advertised fingerprint: $e',
         );
+      } on SocketException catch (e) {
+        lastSocketError = e;
+      } finally {
+        client.close(force: true);
       }
-      if (body['device_id'] != null && body['device_id'] != peer.id) {
-        throw LanTransferException(
-          'peer_identity_mismatch',
-          'Advertised peer ID did not match endpoint response.',
-        );
-      }
-      return body;
-    } on HandshakeException catch (e) {
-      throw LanTransferException(
-        'tls_pinning_failed',
-        'Peer TLS certificate did not match advertised fingerprint: $e',
-      );
-    } on SocketException catch (e) {
-      throw LanTransferException(
-        'lan_unreachable',
-        'Could not reach ${peer.displayName} over LAN (${e.message}).',
-      );
-    } finally {
-      client.close(force: true);
     }
+
+    throw LanTransferException(
+      'lan_unreachable',
+      'Could not reach ${peer.displayName} over LAN (${lastSocketError?.message ?? 'connection failed'}).',
+    );
   }
 
   Future<void> sendFilesToPeer({
@@ -83,7 +110,8 @@ class LocalLanClient {
     Duration decisionPollInterval = const Duration(milliseconds: 350),
     Duration approvalTimeout = const Duration(minutes: 2),
   }) async {
-    await verifyPeerEndpoint(peer);
+    final verified = await _verifyWithFallback(peer);
+    final targetAddress = verified.resolvedAddress;
 
     // 1. Stream-compute SHA-256 hashes locally before sending
     final hashedFiles = <TransferFileItem>[];
@@ -100,7 +128,7 @@ class LocalLanClient {
       // 2. Prepare session on peer
       final sessionId = 'lan_${DateTime.now().microsecondsSinceEpoch}';
       final prepReq = await client.postUrl(
-        Uri.parse('https://${peer.address}:${peer.port}/lan/v1/prepare'),
+        _lanUri(targetAddress, peer.port, '/lan/v1/prepare'),
       );
       prepReq.headers.contentType = ContentType.json;
       prepReq.write(jsonEncode({
@@ -137,8 +165,10 @@ class LocalLanClient {
           throw LanTransferException('cancelled', 'Transfer cancelled by sender.');
         }
         final decReq = await client.getUrl(
-          Uri.parse(
-            'https://${peer.address}:${peer.port}/lan/v1/sessions/$sessionId/decision',
+          _lanUri(
+            targetAddress,
+            peer.port,
+            '/lan/v1/sessions/$sessionId/decision',
           ),
         );
         final decResp = await decReq.close();
@@ -172,8 +202,11 @@ class LocalLanClient {
       for (var i = 0; i < hashedFiles.length; i++) {
         final f = hashedFiles[i];
         final uploadReq = await client.postUrl(
-          Uri.parse(
-            'https://${peer.address}:${peer.port}/lan/v1/sessions/$sessionId/upload?file_id=${Uri.encodeQueryComponent(f.id)}',
+          _lanUri(
+            targetAddress,
+            peer.port,
+            '/lan/v1/sessions/$sessionId/upload',
+            queryParameters: {'file_id': f.id},
           ),
         );
         uploadReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $lanToken');

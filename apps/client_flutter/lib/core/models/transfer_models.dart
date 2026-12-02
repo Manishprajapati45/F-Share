@@ -171,6 +171,7 @@ class DiscoveredPeer {
     required this.address,
     required this.port,
     required this.lastSeen,
+    this.fallbackAddresses = const [],
     this.fingerprint,
     this.isTrusted = false,
     this.isOnline = true,
@@ -182,6 +183,7 @@ class DiscoveredPeer {
   final String address;
   final int port;
   final DateTime lastSeen;
+  final List<String> fallbackAddresses;
   final String? fingerprint;
   final bool isTrusted;
   final bool isOnline;
@@ -190,6 +192,7 @@ class DiscoveredPeer {
     String? displayName,
     String? address,
     int? port,
+    List<String>? fallbackAddresses,
     String? fingerprint,
     bool? isTrusted,
     bool? isOnline,
@@ -202,6 +205,7 @@ class DiscoveredPeer {
       address: address ?? this.address,
       port: port ?? this.port,
       lastSeen: lastSeen ?? this.lastSeen,
+      fallbackAddresses: fallbackAddresses ?? this.fallbackAddresses,
       fingerprint: fingerprint ?? this.fingerprint,
       isTrusted: isTrusted ?? this.isTrusted,
       isOnline: isOnline ?? this.isOnline,

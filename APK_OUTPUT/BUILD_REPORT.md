@@ -15,8 +15,9 @@
 ## 3. Changes Made
 1. **Fixed `compileSdk` mismatch for Android API 36:** Upgraded `file_picker` from `8.3.7` to `^13.4.1` in `apps/client_flutter/pubspec.yaml` (which drops legacy `flutter_plugin_android_lifecycle`) and updated `apps/client_flutter/lib/features/send/send_screen.dart` to use `FilePicker.pickFiles()` and `PlatformFile.lengthSync()`/`length()`.
 2. **Configured Android App Name:** Updated `android:label="FileShare"` in `apps/client_flutter/android/app/src/main/AndroidManifest.xml`.
-3. **Debug Localhost/LAN HTTP Testing:** Added `<application android:usesCleartextTraffic="true" />` exclusively to `apps/client_flutter/android/app/src/debug/AndroidManifest.xml` so debug builds can reach local dev servers (`http://localhost:8000` via `adb reverse` or LAN IP) while release builds keep strict HTTPS defaults.
-4. **Gradle Memory Tuning:** Updated `apps/client_flutter/android/gradle.properties` to `-Xmx4G -XX:MaxMetaspaceSize=1G` for reliable builds on MacBook Air and CI runners.
+3. **Debug Localhost/LAN HTTP Testing:** Added `<application android:usesCleartextTraffic="true" />` in `apps/client_flutter/android/app/src/debug/AndroidManifest.xml` and `apps/client_flutter/android/app/src/main/res/xml/network_security_config.xml` (`cleartextTrafficPermitted="true"`) referenced from `AndroidManifest.xml` so self-hosted LAN Docker testing (`http://<LAN-IP>:8000`) works in both debug and release builds.
+4. **LAN Reliability & Dual-Stack Fixes:** Updated `LocalLanServer` to bind dual-stack IPv4+IPv6 (`anyIPv6`, `v6Only: false` with `anyIPv4` fallback), added mDNS TXT LAN IPv4 advertisement (`ips`) + ordered fallback candidate addresses (`LocalDiscoveryService`, `LocalLanClient`), set platform-aware default device names, and enabled discovery + receiver auto-start on launch (`main.dart`).
+5. **Gradle Memory Tuning:** Updated `apps/client_flutter/android/gradle.properties` to `-Xmx4G -XX:MaxMetaspaceSize=1G` for reliable builds on MacBook Air and CI runners.
 
 ## 4. Android Configuration
 - **Application ID / Package:** `com.fileshare.app.client_flutter`
@@ -34,8 +35,8 @@
 
 ## 5. Build Status & Artifacts
 - **Debug APK (`APK_OUTPUT/app-debug.apk`):** **Built cleanly** via `flutter build apk --debug`
-  - **Size:** `162 MB` (`162M` on disk)
-  - **SHA-256:** `330013e01de62899300c1957ebf26b3dba7d5ffa14bf832dc423ed02ba5299cf`
+  - **Size:** `196 MB` (`196M` on disk)
+  - **SHA-256:** `67ec73fce996f651dedf43b1c30918f03adbec9a1ee0cefdaee72b82bc277677`
 - **Release APK (`app-release.apk`):** **Not produced locally on this Mac**
   - Local `flutter build apk --release` stalled in macOS `syspolicyd` / `XProtectService` during `gen_snapshot` AOT binary execution (`0:00.00` CPU before `_dyld_start`).
   - Furthermore, `apps/client_flutter/android/app/build.gradle.kts` currently sets `release` to use `signingConfigs.getByName("debug")`; a production Play Store release requires user-provided release keystore credentials (not invented here).
@@ -44,7 +45,7 @@
 ## 6. Testing Results
 - **Flutter Static Analysis & Unit/Widget Tests:**
   - `flutter analyze`: `No issues found!`
-  - `flutter test`: `19/19` tests passed
+  - `flutter test`: `20/20` tests passed
 - **Live Android Emulator Verification (`fileshare_api35`, Pixel 6 `1080x2400`, Android 15 `arm64-v8a`):**
   - Installed `APK_OUTPUT/app-debug.apk` via `adb install -r` (`Success`)
   - Launched `com.fileshare.app.client_flutter/.MainActivity` (`Status: ok`, `LaunchState: COLD`, `TotalTime: 3180 ms`)

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow self-hosted local HTTP servers (e.g. Docker on LAN Wi-Fi) alongside HTTPS -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

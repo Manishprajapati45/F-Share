@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:client_flutter/core/models/transfer_models.dart';
 import 'package:client_flutter/core/services/lan_tls_identity.dart';
+import 'package:client_flutter/core/services/local_discovery_service.dart';
 import 'package:client_flutter/core/services/local_lan_client.dart';
 import 'package:client_flutter/core/services/local_lan_server.dart';
 import 'package:client_flutter/core/utils/file_hasher.dart';
@@ -194,5 +195,42 @@ void main() {
       ),
     );
     expect(await File('${recvDir.path}/doc.txt').exists(), isFalse);
+  });
+
+  test('Dual-stack LAN server & fallback candidate addresses recover reachable peer', () async {
+    final ordered = collectCandidateAddresses(
+      hostAddresses: ['fe80::1%en0', '169.254.10.2', '192.168.1.45', '127.0.0.1'],
+      hostname: 'MyMac.local',
+    );
+    expect(ordered, ['192.168.1.45', '169.254.10.2', 'MyMac.local', 'fe80::1%en0']);
+
+    final saveDir = await Directory.systemTemp.createTemp('lan_dual_recv_');
+    addTearDown(() => saveDir.delete(recursive: true));
+
+    final identity = LanTlsIdentity.generate(commonName: 'DualStack Peer');
+    final server = LocalLanServer(
+      deviceId: 'recv-dual',
+      deviceName: 'DualStack Peer',
+      platformName: 'macos',
+      tlsIdentity: identity,
+      saveDirectoryProvider: () async => saveDir.path,
+    );
+    addTearDown(server.dispose);
+
+    final port = await server.start(port: 0);
+    final client = LocalLanClient(localDeviceId: 'send-dual');
+    final peer = DiscoveredPeer(
+      id: 'recv-dual',
+      displayName: 'DualStack Peer',
+      platform: 'macos',
+      address: '198.51.100.254', // Unreachable primary (TEST-NET-2)
+      fallbackAddresses: ['127.0.0.1'],
+      port: port,
+      lastSeen: DateTime.now(),
+      fingerprint: identity.fingerprintSha256,
+    );
+
+    final info = await client.verifyPeerEndpoint(peer);
+    expect(info['device_id'], 'recv-dual');
   });
 }

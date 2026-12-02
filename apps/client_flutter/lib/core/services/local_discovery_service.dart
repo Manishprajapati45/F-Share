@@ -133,14 +133,20 @@ class BonsoirDiscoveryBackend implements LocalDiscoveryBackend {
   }
 
   void _emitPeer(BonsoirService service) {
-    final address = selectPreferredAddress(
-      hostAddresses: service.hostAddresses,
+    final attrs = service.attributes;
+    final txtIps = (attrs['ips'] ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final candidates = collectCandidateAddresses(
+      hostAddresses: [...service.hostAddresses, ...txtIps],
       hostname: service.hostname,
     );
-    if (address == null || service.port <= 0) return;
+    if (candidates.isEmpty || service.port <= 0) return;
 
-    final attrs = service.attributes;
-    final peerId = attrs['device_id'] ?? '${service.name}@$address:${service.port}';
+    final peerId =
+        attrs['device_id'] ?? '${service.name}@${candidates.first}:${service.port}';
     final alias = attrs['alias'] ?? service.name;
     final platform = attrs['platform'] ?? 'unknown';
     final fingerprint = attrs['fp'];
@@ -151,7 +157,8 @@ class BonsoirDiscoveryBackend implements LocalDiscoveryBackend {
           id: peerId,
           displayName: alias,
           platform: platform,
-          address: address,
+          address: candidates.first,
+          fallbackAddresses: candidates.skip(1).toList(),
           port: service.port,
           lastSeen: DateTime.now(),
           fingerprint: fingerprint,
@@ -179,25 +186,67 @@ class BonsoirDiscoveryBackend implements LocalDiscoveryBackend {
   }
 }
 
+/// Collects candidate LAN addresses ordered from most reliable to fallback.
+List<String> collectCandidateAddresses({
+  required List<String> hostAddresses,
+  String? hostname,
+}) {
+  final seen = <String>{};
+  final raw = <String>[];
+  for (final item in hostAddresses) {
+    final addr = item.trim();
+    if (addr.isEmpty || addr == '127.0.0.1' || addr == '::1') continue;
+    if (seen.add(addr)) raw.add(addr);
+  }
+
+  final lanIpv4 = <String>[];
+  final otherIpv4 = <String>[];
+  final linkLocalIpv4 = <String>[];
+  final ipv6 = <String>[];
+
+  for (final addr in raw) {
+    if (addr.contains(':')) {
+      ipv6.add(addr);
+    } else if (addr.startsWith('169.254.')) {
+      linkLocalIpv4.add(addr);
+    } else if (_isPrivateIpv4(addr)) {
+      lanIpv4.add(addr);
+    } else {
+      otherIpv4.add(addr);
+    }
+  }
+
+  final ordered = <String>[...lanIpv4, ...otherIpv4, ...linkLocalIpv4];
+  final trimmedHost = hostname?.trim();
+  if (trimmedHost != null &&
+      trimmedHost.isNotEmpty &&
+      seen.add(trimmedHost)) {
+    ordered.add(trimmedHost);
+  }
+  ordered.addAll(ipv6);
+  return ordered;
+}
+
+bool _isPrivateIpv4(String addr) {
+  if (addr.startsWith('192.168.') || addr.startsWith('10.')) return true;
+  final parts = addr.split('.');
+  if (parts.length == 4 && parts[0] == '172') {
+    final second = int.tryParse(parts[1]) ?? -1;
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
 /// Picks the best reachable LAN address from resolved mDNS host addresses.
 String? selectPreferredAddress({
   required List<String> hostAddresses,
   String? hostname,
 }) {
-  final valid = hostAddresses
-      .map((a) => a.trim())
-      .where((a) => a.isNotEmpty && a != '127.0.0.1' && a != '::1')
-      .toList();
-  for (final addr in valid) {
-    if (!addr.contains(':')) {
-      return addr; // Prefer IPv4 on LAN
-    }
-  }
-  if (valid.isNotEmpty) return valid.first;
-  if (hostname != null && hostname.trim().isNotEmpty) {
-    return hostname.trim();
-  }
-  return null;
+  final candidates = collectCandidateAddresses(
+    hostAddresses: hostAddresses,
+    hostname: hostname,
+  );
+  return candidates.isEmpty ? null : candidates.first;
 }
 
 /// High-level local discovery & advertisement service implementing [LocalDiscoveryPort].
@@ -205,10 +254,16 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
   LocalDiscoveryService({
     required this.localDeviceId,
     LocalDiscoveryBackend? backend,
-  }) : _backend = backend ?? BonsoirDiscoveryBackend();
+    Future<List<String>> Function()? localIpsProvider,
+  })  : _backend = backend ?? BonsoirDiscoveryBackend(),
+        _localIpsProvider = localIpsProvider ??
+            (backend == null
+                ? _collectLocalIpv4Addresses
+                : (() async => const []));
 
   final String localDeviceId;
   final LocalDiscoveryBackend _backend;
+  final Future<List<String>> Function() _localIpsProvider;
 
   final StreamController<List<DiscoveredPeer>> _peersController =
       StreamController<List<DiscoveredPeer>>.broadcast();
@@ -250,6 +305,7 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
     _signalSub = _backend.signals.listen(_handleSignal);
 
     try {
+      final localIps = await _localIpsProvider();
       await _backend.startBroadcast(
         serviceName: 'FileShare-$alias',
         port: advertisePort,
@@ -258,6 +314,7 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
           'alias': alias,
           'platform': platformName,
           'fp': ?fingerprint,
+          if (localIps.isNotEmpty) 'ips': localIps.join(','),
           'v': '1',
         },
       );
@@ -319,5 +376,26 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
     await stopDiscovery();
     await _backend.dispose();
     await _peersController.close();
+  }
+}
+
+Future<List<String>> _collectLocalIpv4Addresses() async {
+  try {
+    final interfaces = await NetworkInterface.list(
+      includeLoopback: false,
+      type: InternetAddressType.IPv4,
+    );
+    final ips = <String>[];
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        final ip = addr.address.trim();
+        if (ip.isNotEmpty && !ip.startsWith('127.') && !ips.contains(ip)) {
+          ips.add(ip);
+        }
+      }
+    }
+    return ips;
+  } catch (_) {
+    return const [];
   }
 }
