@@ -32,6 +32,27 @@ String formatBytes(int bytes) {
   return '${value.toStringAsFixed(precision)} ${units[unitIndex]}';
 }
 
+/// Formats a byte-per-second throughput into a readable speed string.
+String formatSpeed(double bytesPerSecond) {
+  if (bytesPerSecond <= 0 || bytesPerSecond.isNaN || bytesPerSecond.isInfinite) {
+    return '0 B/s';
+  }
+  return '${formatBytes(bytesPerSecond.round())}/s';
+}
+
+/// Formats estimated remaining seconds from remaining bytes and speed.
+String formatEta(int remainingBytes, double bytesPerSecond) {
+  if (remainingBytes <= 0) return 'Done';
+  if (bytesPerSecond <= 1) return 'Calculating...';
+  final seconds = (remainingBytes / bytesPerSecond).ceil();
+  if (seconds < 60) return '~${seconds}s left';
+  final minutes = seconds ~/ 60;
+  final remSec = seconds % 60;
+  if (minutes < 60) return '~${minutes}m ${remSec}s left';
+  final hours = minutes ~/ 60;
+  return '~${hours}h ${minutes % 60}m left';
+}
+
 /// Returns true if the filename carries an executable or installer extension.
 bool isRiskyFileName(String filename) {
   final dotIndex = filename.lastIndexOf('.');

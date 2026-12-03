@@ -11,6 +11,7 @@ enum AppRouteId {
   history,
   devices,
   settings,
+  more,
 }
 
 class AppDestination {
@@ -42,21 +43,21 @@ const List<AppDestination> appDestinations = [
     label: 'Send',
     icon: Icons.upload_file_outlined,
     selectedIcon: Icons.upload_file_rounded,
-    isPrimaryMobile: true,
+    isPrimaryMobile: false,
   ),
   AppDestination(
     id: AppRouteId.receive,
     label: 'Receive',
     icon: Icons.download_outlined,
     selectedIcon: Icons.download_rounded,
-    isPrimaryMobile: true,
+    isPrimaryMobile: false,
   ),
   AppDestination(
     id: AppRouteId.nearby,
     label: 'Nearby',
     icon: Icons.wifi_tethering_outlined,
     selectedIcon: Icons.wifi_tethering_rounded,
-    isPrimaryMobile: true,
+    isPrimaryMobile: false,
   ),
   AppDestination(
     id: AppRouteId.cloudTransfer,
@@ -74,17 +75,17 @@ const List<AppDestination> appDestinations = [
   ),
   AppDestination(
     id: AppRouteId.transferProgress,
-    label: 'Progress',
-    icon: Icons.sync_outlined,
-    selectedIcon: Icons.sync_rounded,
-    isPrimaryMobile: true,
+    label: 'Sharing',
+    icon: Icons.bolt_outlined,
+    selectedIcon: Icons.bolt_rounded,
+    isPrimaryMobile: false,
   ),
   AppDestination(
     id: AppRouteId.history,
     label: 'History',
     icon: Icons.history_outlined,
     selectedIcon: Icons.history_rounded,
-    isPrimaryMobile: false,
+    isPrimaryMobile: true,
   ),
   AppDestination(
     id: AppRouteId.devices,
@@ -99,5 +100,12 @@ const List<AppDestination> appDestinations = [
     icon: Icons.settings_outlined,
     selectedIcon: Icons.settings_rounded,
     isPrimaryMobile: false,
+  ),
+  AppDestination(
+    id: AppRouteId.more,
+    label: 'More',
+    icon: Icons.grid_view_outlined,
+    selectedIcon: Icons.grid_view_rounded,
+    isPrimaryMobile: true,
   ),
 ];

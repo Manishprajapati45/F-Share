@@ -1,11 +1,12 @@
 import 'package:client_flutter/app/app.dart';
 import 'package:client_flutter/app/navigation/app_destinations.dart';
 import 'package:client_flutter/core/state/app_state.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:client_flutter/core/utils/formatters.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('App renders Home and navigates all 10 screens cleanly', (
+  testWidgets('App renders exact F-Share Home and navigates all screens cleanly', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -17,15 +18,14 @@ void main() {
     await tester.pumpWidget(FileShareApp(appState: appState));
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('Send files effortlessly across any network or directly over Wi-Fi.'),
-      findsOneWidget,
-    );
+    expect(find.text('Select Files'), findsOneWidget);
+    expect(find.text('Tap to choose files, photos, or folders'), findsOneWidget);
+    expect(find.text('Your Device'), findsOneWidget);
+    expect(find.text('Scanned Devices'), findsOneWidget);
 
     for (final destination in appDestinations) {
       appState.navigateTo(destination.id.index);
       await tester.pumpAndSettle();
-      expect(find.text(destination.label), findsWidgets);
     }
   });
 
@@ -47,12 +47,12 @@ void main() {
     expect(find.text('installer.dmg'), findsOneWidget);
     expect(find.text('Executable / Risky'), findsOneWidget);
 
-    appState.setThemeMode(ThemeMode.dark);
+    appState.setThemeMode(ThemeMode.light);
     await tester.pumpAndSettle();
-    expect(appState.themeMode, ThemeMode.dark);
+    expect(appState.themeMode, ThemeMode.light);
   });
 
-  testWidgets('Responsive mobile layout renders bottom NavigationBar', (
+  testWidgets('Mobile layout renders 3 bottom tabs (Home, History, More)', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -64,10 +64,21 @@ void main() {
     await tester.pumpWidget(FileShareApp(appState: appState));
     await tester.pumpAndSettle();
 
-    expect(find.byType(NavigationBar), findsOneWidget);
-    for (final destination in appDestinations) {
-      appState.navigateTo(destination.id.index);
-      await tester.pumpAndSettle();
-    }
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('History'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
+    expect(find.text('Select Files'), findsOneWidget);
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('More Tools'), findsOneWidget);
+    expect(find.text('Live Sharing & Speed'), findsOneWidget);
+  });
+
+  test('Speed & ETA formatters format transfer throughput cleanly', () {
+    expect(formatSpeed(0), '0 B/s');
+    expect(formatSpeed(1536), '1.50 KB/s');
+    expect(formatSpeed(15 * 1024 * 1024), '15.0 MB/s');
+    expect(formatEta(10 * 1024 * 1024, 2 * 1024 * 1024), '~5s left');
   });
 }

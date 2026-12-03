@@ -91,6 +91,7 @@ class TransferSession {
     this.fileCount = 0,
     this.requiresPassword = false,
     this.passwordVerified = true,
+    this.bytesPerSecond = 0,
     this.errorMessage,
   });
 
@@ -112,6 +113,7 @@ class TransferSession {
   final int fileCount;
   final bool requiresPassword;
   final bool passwordVerified;
+  final double bytesPerSecond;
   final String? errorMessage;
 
   TransferSession copyWith({
@@ -124,6 +126,7 @@ class TransferSession {
     int? fileCount,
     bool? requiresPassword,
     bool? passwordVerified,
+    double? bytesPerSecond,
     String? errorMessage,
   }) {
     return TransferSession(
@@ -145,6 +148,7 @@ class TransferSession {
       fileCount: fileCount ?? this.fileCount,
       requiresPassword: requiresPassword ?? this.requiresPassword,
       passwordVerified: passwordVerified ?? this.passwordVerified,
+      bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
       errorMessage: errorMessage ?? this.errorMessage,
     );
   }

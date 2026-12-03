@@ -75,7 +75,7 @@ class AppState extends ChangeNotifier {
   DiscoveredPeer? _selectedLanPeer;
   final List<IncomingLanSession> _incomingLanSessions = [];
 
-  ThemeMode _themeMode = ThemeMode.system;
+  ThemeMode _themeMode = ThemeMode.dark;
   TransferMode _defaultMode = TransferMode.hybrid;
   String _deviceName = _resolveDefaultDeviceName();
   String _backendUrl = _defaultApiBaseUrl;
@@ -88,6 +88,7 @@ class AppState extends ChangeNotifier {
   bool _isCloudBackendConnected = false;
   bool _isBusy = false;
   String? _lastError;
+  String? _autoRouteNote;
 
   TransferSession? _latestCompletedShare;
   TransferSession? _inspectedIncomingTransfer;
@@ -105,6 +106,7 @@ class AppState extends ChangeNotifier {
   final List<DiscoveredPeer> _nearbyPeers = [];
   final List<DiscoveredPeer> _savedDevices = [];
   final Map<String, TransferCancelToken> _cancelTokens = {};
+  final Map<String, _SpeedSample> _speedSamples = {};
 
   // Getters
   ThemeMode get themeMode => _themeMode;
@@ -129,6 +131,7 @@ class AppState extends ChangeNotifier {
       List.unmodifiable(_incomingLanSessions);
   bool get isBusy => _isBusy;
   String? get lastError => _lastError;
+  String? get autoRouteNote => _autoRouteNote;
   TransferSession? get latestCompletedShare => _latestCompletedShare;
   TransferSession? get inspectedIncomingTransfer => _inspectedIncomingTransfer;
   String? get lastSavedDirectory => _lastSavedDirectory;
@@ -670,7 +673,36 @@ class AppState extends ChangeNotifier {
     updatedFiles[fileIndex] = updatedFiles[fileIndex].copyWith(
       bytesTransferred: bytesTransferred,
     );
-    _activeTransfers[idx] = current.copyWith(files: updatedFiles);
+    final totalDone =
+        updatedFiles.fold(0, (sum, item) => sum + item.bytesTransferred);
+    final now = DateTime.now();
+    final sample = _speedSamples[transferId];
+    double nextBps = current.bytesPerSecond;
+    if (sample == null) {
+      _speedSamples[transferId] = _SpeedSample(
+        lastAt: now,
+        lastBytes: totalDone,
+        smoothedBps: 0,
+      );
+    } else {
+      final elapsedMs = now.difference(sample.lastAt).inMilliseconds;
+      if (elapsedMs >= 180) {
+        final deltaBytes = totalDone - sample.lastBytes;
+        final instBps =
+            deltaBytes > 0 ? (deltaBytes * 1000 / elapsedMs) : 0.0;
+        nextBps = sample.smoothedBps <= 0
+            ? instBps
+            : (sample.smoothedBps * 0.6) + (instBps * 0.4);
+        sample.lastAt = now;
+        sample.lastBytes = totalDone;
+        sample.smoothedBps = nextBps;
+      }
+    }
+
+    _activeTransfers[idx] = current.copyWith(
+      files: updatedFiles,
+      bytesPerSecond: nextBps,
+    );
     notifyListeners();
   }
 
@@ -912,6 +944,7 @@ class AppState extends ChangeNotifier {
       );
 
       _activeTransfers.removeWhere((t) => t.id == sessionId);
+      _speedSamples.remove(sessionId);
       _transferHistory.insert(
         0,
         activeSession.copyWith(status: TransferStatus.completed),
@@ -920,6 +953,7 @@ class AppState extends ChangeNotifier {
       return true;
     } catch (e) {
       _activeTransfers.removeWhere((t) => t.id == sessionId);
+      _speedSamples.remove(sessionId);
       _transferHistory.insert(
         0,
         activeSession.copyWith(
@@ -938,8 +972,73 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Automatically routes to Direct LAN if a peer on the same Wi-Fi is available
+  /// and reachable, otherwise falls back cleanly to Cloud Transfer.
+  Future<bool> sendFilesAutomatically({
+    DiscoveredPeer? preferredPeer,
+    bool enableShortCode = true,
+    String? password,
+  }) async {
+    _autoRouteNote = null;
+    _lastError = null;
+    final filesToSend =
+        _stagedSendFiles.where((f) => f.localPath != null).toList();
+    if (filesToSend.isEmpty) {
+      _lastError = 'Pick at least one local file before sharing.';
+      notifyListeners();
+      return false;
+    }
+
+    final candidatePeer = preferredPeer ??
+        _selectedLanPeer ??
+        (_nearbyPeers.isNotEmpty ? _nearbyPeers.first : null);
+
+    if (candidatePeer != null && _defaultMode != TransferMode.cloud) {
+      _selectedLanPeer = candidatePeer;
+      _autoRouteNote =
+          'Same network detected — sending directly over Wi-Fi LAN to ${candidatePeer.displayName}';
+      notifyListeners();
+      final lanOk = await startLanUploadToSelectedPeer();
+      if (lanOk) return true;
+
+      final err = _lastError ?? '';
+      final wasReachabilityFailure = err.contains('lan_unreachable') ||
+          err.contains('peer_unreachable') ||
+          err.contains('SocketException');
+      if (!wasReachabilityFailure) {
+        return false;
+      }
+      _autoRouteNote =
+          '${candidatePeer.displayName} unreachable on local Wi-Fi — switched automatically to Cloud Transfer';
+      _lastError = null;
+      notifyListeners();
+    } else {
+      _autoRouteNote =
+          'No peer reachable on same Wi-Fi — switched automatically to Cloud Transfer';
+      notifyListeners();
+    }
+
+    final cloudSession = await startCloudUpload(
+      enableShortCode: enableShortCode,
+      password: password,
+    );
+    return cloudSession != null;
+  }
+
   void selectLanPeer(DiscoveredPeer? peer) {
     _selectedLanPeer = peer;
     notifyListeners();
   }
+}
+
+class _SpeedSample {
+  _SpeedSample({
+    required this.lastAt,
+    required this.lastBytes,
+    required this.smoothedBps,
+  });
+
+  DateTime lastAt;
+  int lastBytes;
+  double smoothedBps;
 }

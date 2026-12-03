@@ -82,6 +82,23 @@ class _SendScreenState extends State<SendScreen> {
   }
 
   Future<void> _startTransfer() async {
+    if (_selectedRoute == TransferMode.hybrid) {
+      if (_requirePassword && _passwordController.text.trim().length < 4) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Password must be at least 4 characters.'),
+          ),
+        );
+        return;
+      }
+      widget.appState.navigateTo(AppRouteId.transferProgress.index);
+      await widget.appState.sendFilesAutomatically(
+        enableShortCode: _enableShortCode,
+        password: _requirePassword ? _passwordController.text.trim() : null,
+      );
+      return;
+    }
+
     final peer = widget.appState.selectedLanPeer;
     final recommended = recommendTransferMode(
       userPreference: _selectedRoute,

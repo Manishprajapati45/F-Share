@@ -36,6 +36,11 @@ class IncomingLanSession {
   String? authToken;
   String? saveDirectory;
   final Set<String> completedFileIds = {};
+  double bytesPerSecond = 0;
+
+  int get totalBytes => files.fold(0, (sum, f) => sum + f.sizeBytes);
+  int get transferredBytes =>
+      files.fold(0, (sum, f) => sum + f.bytesTransferred);
 }
 
 /// Embedded HTTPS server receiving direct LAN transfers after explicit approval.
@@ -282,6 +287,8 @@ class LocalLanServer {
     final digestOut = _HashSink();
     final hashIn = sha256.startChunkedConversion(digestOut);
     var received = 0;
+    var speedLastBytes = 0;
+    var speedLastTime = DateTime.now();
 
     try {
       await for (final chunk in request) {
@@ -290,6 +297,18 @@ class LocalLanServer {
         received += chunk.length;
         session.files[fileIdx] =
             session.files[fileIdx].copyWith(bytesTransferred: received);
+
+        final now = DateTime.now();
+        final elapsedMs = now.difference(speedLastTime).inMilliseconds;
+        if (elapsedMs >= 200) {
+          final delta = received - speedLastBytes;
+          final instBps = delta * 1000 / elapsedMs;
+          session.bytesPerSecond = session.bytesPerSecond <= 0
+              ? instBps
+              : (session.bytesPerSecond * 0.65) + (instBps * 0.35);
+          speedLastBytes = received;
+          speedLastTime = now;
+        }
         _notifySessions(session);
       }
       await sink.flush();

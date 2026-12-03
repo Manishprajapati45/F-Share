@@ -29,6 +29,7 @@ class AppCard extends StatelessWidget {
       color: scheme.surfaceContainerLow,
       shape: cardShape,
       clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
       child: onTap != null
           ? InkWell(
               onTap: onTap,
