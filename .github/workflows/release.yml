@@ -163,9 +163,9 @@ jobs:
           flutter build macos --release --dart-define=API_BASE_URL="$API_BASE_URL"
           mkdir -p dist /tmp/dmg_stage
           APP_PATH=$(find build/macos/Build/Products/Release -maxdepth 1 -name "*.app" | head -n 1)
-          cp -R "$APP_PATH" /tmp/dmg_stage/FileShare.app
+          cp -R "$APP_PATH" /tmp/dmg_stage/F-Share.app
           ln -s /Applications /tmp/dmg_stage/Applications
-          hdiutil create -volname "FileShare" -srcfolder /tmp/dmg_stage -ov -format UDZO dist/FileShare-macos.dmg
+          hdiutil create -volname "F-Share" -srcfolder /tmp/dmg_stage -ov -format UDZO dist/FileShare-macos.dmg
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/FileShare-macos.zip
           rm -rf /tmp/dmg_stage
 

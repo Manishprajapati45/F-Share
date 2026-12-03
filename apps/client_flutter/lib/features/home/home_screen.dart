@@ -184,24 +184,13 @@ class _FShareHeaderBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.border),
-          ),
-          alignment: Alignment.center,
-          child: const Text(
-            'F',
-            style: TextStyle(
-              color: AppColors.gold,
-              fontSize: 25,
-              fontWeight: FontWeight.w700,
-              fontFamily: 'serif',
-              height: 1.0,
-            ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(11),
+          child: Image.asset(
+            'assets/images/fshare_logo.png',
+            width: 42,
+            height: 42,
+            fit: BoxFit.contain,
           ),
         ),
         const SizedBox(width: 12),

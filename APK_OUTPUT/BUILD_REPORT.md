@@ -36,7 +36,7 @@
 ## 5. Build Status & Artifacts
 - **Debug APK (`APK_OUTPUT/app-debug.apk`):** **Built cleanly** via `flutter build apk --debug`
   - **Size:** `196 MB` (`196M` on disk)
-  - **SHA-256:** `0d56cf63c5c8409b3b2e70df4b34211f41e7a0de1122fbd61a10e20aaf4bf6ac`
+  - **SHA-256:** `5cd5ae9d4daadb5d073d06b8f7affccccac2ba83b63d6c84d024f37e4c159730`
 - **Release APK (`app-release.apk`):** **Not produced locally on this Mac**
   - Local `flutter build apk --release` stalled in macOS `syspolicyd` / `XProtectService` during `gen_snapshot` AOT binary execution (`0:00.00` CPU before `_dyld_start`).
   - Furthermore, `apps/client_flutter/android/app/build.gradle.kts` currently sets `release` to use `signingConfigs.getByName("debug")`; a production Play Store release requires user-provided release keystore credentials (not invented here).
