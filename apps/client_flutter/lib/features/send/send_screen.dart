@@ -23,6 +23,8 @@ class _SendScreenState extends State<SendScreen> {
   bool _requirePassword = false;
   bool _enableShortCode = true;
   final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _recipientEmailController =
+      TextEditingController();
 
   @override
   void initState() {
@@ -33,6 +35,7 @@ class _SendScreenState extends State<SendScreen> {
   @override
   void dispose() {
     _passwordController.dispose();
+    _recipientEmailController.dispose();
     super.dispose();
   }
 
@@ -61,9 +64,22 @@ class _SendScreenState extends State<SendScreen> {
       return;
     }
 
+    final recipientEmail = _recipientEmailController.text.trim().isEmpty
+        ? null
+        : _recipientEmailController.text.trim();
+    if (recipientEmail != null && !AppState.isValidEmail(recipientEmail)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter a valid Gmail / email (e.g. friend@gmail.com).'),
+        ),
+      );
+      return;
+    }
+
     final completed = await widget.appState.startCloudUpload(
       enableShortCode: _enableShortCode,
       password: _requirePassword ? _passwordController.text.trim() : null,
+      recipientEmail: recipientEmail,
     );
     if (!mounted) return;
 
@@ -91,10 +107,22 @@ class _SendScreenState extends State<SendScreen> {
         );
         return;
       }
+      final recipientEmail = _recipientEmailController.text.trim().isEmpty
+          ? null
+          : _recipientEmailController.text.trim();
+      if (recipientEmail != null && !AppState.isValidEmail(recipientEmail)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Enter a valid Gmail / email (e.g. friend@gmail.com).'),
+          ),
+        );
+        return;
+      }
       widget.appState.navigateTo(AppRouteId.transferProgress.index);
       await widget.appState.sendFilesAutomatically(
         enableShortCode: _enableShortCode,
         password: _requirePassword ? _passwordController.text.trim() : null,
+        recipientEmail: recipientEmail,
       );
       return;
     }
@@ -239,6 +267,16 @@ class _SendScreenState extends State<SendScreen> {
               ],
               if (recommended == TransferMode.cloud) ...[
                 const Divider(height: 24),
+                TextField(
+                  controller: _recipientEmailController,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'Recipient Gmail / Email (optional)',
+                    hintText: 'friend@gmail.com',
+                    prefixIcon: Icon(Icons.alternate_email_rounded),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   value: _enableShortCode,

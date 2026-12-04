@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/navigation/app_destinations.dart';
+import '../../app/theme/app_theme.dart';
 import '../../core/models/transfer_models.dart';
 import '../../core/state/app_state.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/file_item_card.dart';
+import 'qr_scanner_screen.dart';
 
 class ReceiveScreen extends StatefulWidget {
   const ReceiveScreen({super.key, required this.appState});
@@ -20,13 +22,80 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
   final TextEditingController _linkOrCodeController = TextEditingController();
   final TextEditingController _tokenController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  late final TextEditingController _myEmailController;
+
+  @override
+  void initState() {
+    super.initState();
+    _myEmailController =
+        TextEditingController(text: widget.appState.userEmail);
+    if (widget.appState.userEmail.isNotEmpty) {
+      widget.appState.refreshEmailInbox();
+    }
+  }
 
   @override
   void dispose() {
     _linkOrCodeController.dispose();
     _tokenController.dispose();
     _passwordController.dispose();
+    _myEmailController.dispose();
     super.dispose();
+  }
+
+  Future<void> _scanQrCode() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => const QrScannerScreen(),
+      ),
+    );
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    _linkOrCodeController.text = scanned.trim();
+    _tokenController.clear();
+    await _inspectTransfer();
+  }
+
+  Future<void> _saveInboxEmail() async {
+    final ok = await widget.appState.setUserEmail(_myEmailController.text);
+    if (!mounted) return;
+    if (!ok && widget.appState.lastError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.appState.lastError!)),
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          widget.appState.userEmail.isEmpty
+              ? 'Cloud email cleared.'
+              : 'Checking Cloud Inbox for ${widget.appState.userEmail}',
+        ),
+      ),
+    );
+  }
+
+  String _friendlyStatus(TransferStatus status) {
+    switch (status) {
+      case TransferStatus.awaitingAcceptance:
+        return 'Ready to Download';
+      case TransferStatus.transferring:
+        return 'Transferring';
+      case TransferStatus.verifyingHash:
+        return 'Verifying';
+      case TransferStatus.completed:
+        return 'Completed';
+      case TransferStatus.rejected:
+        return 'Rejected';
+      case TransferStatus.cancelled:
+        return 'Cancelled';
+      case TransferStatus.expired:
+        return 'Expired';
+      case TransferStatus.failed:
+        return 'Failed';
+      case TransferStatus.draft:
+        return 'Preparing';
+    }
   }
 
   Future<void> _inspectTransfer() async {
@@ -93,7 +162,14 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     final scheme = Theme.of(context).colorScheme;
     final inspected = widget.appState.inspectedIncomingTransfer;
     final lanSessions = widget.appState.incomingLanSessions;
+    final inboxItems = widget.appState.emailInboxTransfers;
+    final isInboxLoading = widget.appState.isInboxLoading;
     final isBusy = widget.appState.isBusy;
+
+    if (_myEmailController.text.isEmpty &&
+        widget.appState.userEmail.isNotEmpty) {
+      _myEmailController.text = widget.appState.userEmail;
+    }
 
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -181,8 +257,8 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
               TextField(
                 controller: _linkOrCodeController,
                 decoration: const InputDecoration(
-                  labelText: 'Short Code (e.g. A7K-9M2) or Share Link',
-                  hintText: 'A7K-9M2 or http://localhost:8000/t/<uuid>?token=...',
+                  labelText: 'Short Code (e.g. WEWV54) or Share Link',
+                  hintText: 'WEWV54 or http://.../t/<uuid>?token=...',
                   prefixIcon: Icon(Icons.link_rounded),
                 ),
               ),
@@ -205,13 +281,167 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                     label: const Text('Inspect Transfer'),
                   ),
                   OutlinedButton.icon(
-                    onPressed: () =>
-                        widget.appState.navigateTo(AppRouteId.qrShare.index),
-                    icon: const Icon(Icons.qr_code_2_rounded),
-                    label: const Text('Share Screen'),
+                    onPressed: isBusy ? null : _scanQrCode,
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    label: const Text('Scan QR Code'),
                   ),
                 ],
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.alternate_email_rounded,
+                    color: AppColors.gold,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Cloud Inbox (Gmail)',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh Cloud Inbox',
+                    onPressed: isInboxLoading ||
+                            widget.appState.userEmail.isEmpty
+                        ? null
+                        : () => widget.appState.refreshEmailInbox(),
+                    icon: isInboxLoading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Receive files sent directly to your Gmail / Email over Cloud.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _myEmailController,
+                      keyboardType: TextInputType.emailAddress,
+                      onSubmitted: (_) => _saveInboxEmail(),
+                      decoration: const InputDecoration(
+                        labelText: 'Your Gmail / Email',
+                        hintText: 'you@gmail.com',
+                        prefixIcon: Icon(Icons.mail_outline_rounded),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton.tonal(
+                    onPressed: isInboxLoading ? null : _saveInboxEmail,
+                    child: const Text('Save'),
+                  ),
+                ],
+              ),
+              if (widget.appState.userEmail.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                if (inboxItems.isEmpty)
+                  Text(
+                    isInboxLoading
+                        ? 'Checking Cloud Inbox...'
+                        : 'No incoming Cloud files for ${widget.appState.userEmail} yet.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  )
+                else
+                  for (final item in inboxItems) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.senderEmail != null
+                                      ? '${item.senderLabel} (${item.senderEmail})'
+                                      : item.senderLabel,
+                                  style: const TextStyle(
+                                    color: AppColors.textPrimary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                              if (item.requiresPassword)
+                                const Icon(
+                                  Icons.lock_rounded,
+                                  size: 16,
+                                  color: AppColors.gold,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            item.files.isNotEmpty
+                                ? '${item.fileCount} file(s) • ${formatBytes(item.totalBytes)} • ${item.files.map((f) => f.name).join(', ')}'
+                                : '${item.fileCount} protected file(s) • ${formatBytes(item.totalBytes)}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: isBusy
+                                    ? null
+                                    : () => widget.appState
+                                        .openEmailInboxTransfer(item),
+                                icon: const Icon(Icons.visibility_rounded, size: 18),
+                                label: const Text('Inspect & Accept'),
+                              ),
+                              OutlinedButton(
+                                onPressed: isBusy
+                                    ? null
+                                    : () => widget.appState
+                                        .rejectEmailInboxTransfer(item),
+                                child: const Text('Reject'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+              ],
             ],
           ),
         ),
@@ -294,7 +524,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                       label: inspected.requiresPassword &&
                               !inspected.passwordVerified
                           ? 'Locked'
-                          : inspected.status.name,
+                          : _friendlyStatus(inspected.status),
                       icon: Icons.lock_outline_rounded,
                     ),
                   ],

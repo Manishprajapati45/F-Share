@@ -12,35 +12,24 @@ class MoreScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final incomingCount = appState.incomingLanSessions.length;
-    final activeCount = appState.activeTransfers.length;
+    final historyCount = appState.transferHistory.length;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
       children: [
         const SectionHeader(
           title: 'More Tools',
-          subtitle: 'Receive files, inspect live transfer speeds, QR codes, and settings.',
+          subtitle: 'View transfer history, QR codes, nearby details, and settings.',
         ),
         const SizedBox(height: 18),
         _MoreActionCard(
-          icon: Icons.download_rounded,
-          title: 'Receive Files',
-          subtitle: incomingCount > 0
-              ? '$incomingCount incoming LAN transfer(s) waiting for your approval'
-              : 'Enter a short code, paste a link, or accept LAN transfers',
-          badgeText: incomingCount > 0 ? '$incomingCount Pending' : null,
-          onTap: () => appState.navigateTo(AppRouteId.receive.index),
-        ),
-        const SizedBox(height: 12),
-        _MoreActionCard(
-          icon: Icons.bolt_rounded,
-          title: 'Live Sharing & Speed',
-          subtitle: activeCount > 0
-              ? '$activeCount active transfer(s) running right now'
-              : 'View real-time MB/s sharing speed, progress, and route',
-          badgeText: activeCount > 0 ? 'Live' : null,
-          onTap: () => appState.navigateTo(AppRouteId.transferProgress.index),
+          icon: Icons.history_rounded,
+          title: 'Transfer History',
+          subtitle: historyCount > 0
+              ? '$historyCount completed, failed, or expired transfer(s) logged'
+              : 'View completed, expired, rejected, and cancelled transfers',
+          badgeText: historyCount > 0 ? '$historyCount' : null,
+          onTap: () => appState.navigateTo(AppRouteId.history.index),
         ),
         const SizedBox(height: 12),
         _MoreActionCard(

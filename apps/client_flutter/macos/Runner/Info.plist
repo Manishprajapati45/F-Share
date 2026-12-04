@@ -30,6 +30,8 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSCameraUsageDescription</key>
+	<string>F-Share uses your camera to scan QR codes for receiving files.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>FileShare uses your local network to discover nearby devices and transfer files directly over Wi-Fi without uploading them to the cloud.</string>
 	<key>NSBonjourServices</key>

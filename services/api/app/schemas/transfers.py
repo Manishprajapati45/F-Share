@@ -1,10 +1,24 @@
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 TransferModeType = Literal["cloud", "hybrid"]
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_optional_email(value: str | None) -> str | None:
+    """Normalize and validate an optional email address."""
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if not normalized:
+        return None
+    if len(normalized) > 255 or not _EMAIL_RE.match(normalized):
+        raise ValueError("Enter a valid email address (for example name@gmail.com).")
+    return normalized
 
 
 class TransferCreateRequest(BaseModel):
@@ -14,11 +28,20 @@ class TransferCreateRequest(BaseModel):
     max_downloads: int = Field(default=5, ge=1, le=100)
     enable_short_code: bool = True
     password: str | None = Field(default=None, min_length=4, max_length=128)
+    sender_email: str | None = Field(default=None, max_length=255)
+    recipient_email: str | None = Field(default=None, max_length=255)
+
+    @field_validator("sender_email", "recipient_email")
+    @classmethod
+    def validate_optional_emails(cls, value: str | None) -> str | None:
+        return normalize_optional_email(value)
 
 
 class TransferCreateResponse(BaseModel):
     transfer_id: uuid.UUID
     sender_label: str
+    sender_email: str | None = None
+    recipient_email: str | None = None
     mode: str
     status: str
     max_downloads: int
@@ -114,6 +137,8 @@ class TransferDetailsResponse(BaseModel):
     transfer_id: uuid.UUID
     role: Literal["sender", "recipient"]
     sender_label: str
+    sender_email: str | None = None
+    recipient_email: str | None = None
     mode: str
     status: str
     max_downloads: int
@@ -169,3 +194,31 @@ class TransferProgressReportResponse(BaseModel):
     bytes_transferred: int
     total_bytes: int
     progress: float
+
+
+class EmailInboxItemFile(BaseModel):
+    file_id: uuid.UUID
+    original_name: str
+    size_bytes: int
+    mime_type: str
+    is_risky: bool = False
+
+
+class EmailInboxTransferItem(BaseModel):
+    transfer_id: uuid.UUID
+    sender_label: str
+    sender_email: str | None = None
+    recipient_email: str
+    status: str
+    file_count: int
+    total_bytes: int
+    requires_password: bool
+    recipient_token: str
+    expires_at: datetime
+    created_at: datetime
+    files: list[EmailInboxItemFile]
+
+
+class EmailInboxResponse(BaseModel):
+    email: str
+    transfers: list[EmailInboxTransferItem]

@@ -52,7 +52,7 @@ void main() {
     expect(appState.themeMode, ThemeMode.light);
   });
 
-  testWidgets('Mobile layout renders 3 bottom tabs (Home, History, More)', (
+  testWidgets('Mobile layout renders 3 bottom tabs (Home, Receive, More)', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -65,14 +65,23 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Home'), findsOneWidget);
-    expect(find.text('History'), findsOneWidget);
+    expect(find.text('Receive'), findsOneWidget);
     expect(find.text('More'), findsOneWidget);
+    expect(find.text('History'), findsNothing);
     expect(find.text('Select Files'), findsOneWidget);
+    expect(find.text('Cloud'), findsOneWidget);
+
+    await tester.tap(find.text('Receive'));
+    await tester.pumpAndSettle();
+    expect(find.text('Receive Files'), findsOneWidget);
+    expect(find.text('Scan QR Code'), findsOneWidget);
+    expect(find.text('Cloud Inbox (Gmail)'), findsOneWidget);
 
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
     expect(find.text('More Tools'), findsOneWidget);
-    expect(find.text('Live Sharing & Speed'), findsOneWidget);
+    expect(find.text('Transfer History'), findsOneWidget);
+    expect(find.text('Live Sharing & Speed'), findsNothing);
   });
 
   test('Speed & ETA formatters format transfer throughput cleanly', () {

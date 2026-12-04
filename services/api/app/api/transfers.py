@@ -24,6 +24,9 @@ from app.db.session import get_db
 from app.schemas.transfers import (
     CompleteTransferRequest,
     DownloadAuthorizationResponse,
+    EmailInboxItemFile,
+    EmailInboxResponse,
+    EmailInboxTransferItem,
     RegisterFilesRequest,
     RegisterFilesResponse,
     ResolveShortCodeRequest,
@@ -37,6 +40,7 @@ from app.schemas.transfers import (
     TransferProgressReportRequest,
     TransferProgressReportResponse,
     TransferRevokeResponse,
+    normalize_optional_email,
 )
 from app.services.device_service import authenticate_device
 from app.services.realtime_hub import realtime_hub
@@ -46,6 +50,7 @@ from app.services.transfer_service import (
     authorize_transfer_access,
     complete_transfer_upload,
     create_transfer_session,
+    list_email_inbox_transfers,
     register_transfer_files,
     report_transfer_progress,
     resolve_short_code_session,
@@ -75,6 +80,8 @@ def _serialize_transfer_details(
         transfer_id=transfer.id,
         role=role,
         sender_label=transfer.sender_label,
+        sender_email=transfer.sender_email,
+        recipient_email=transfer.recipient_email,
         mode=transfer.mode,
         status=transfer.status,
         max_downloads=transfer.max_downloads,
@@ -150,6 +157,8 @@ def create_transfer(
     return TransferCreateResponse(
         transfer_id=transfer.id,
         sender_label=transfer.sender_label,
+        sender_email=transfer.sender_email,
+        recipient_email=transfer.recipient_email,
         mode=transfer.mode,
         status=transfer.status,
         max_downloads=transfer.max_downloads,
@@ -230,6 +239,74 @@ def complete_transfer(
 ) -> TransferDetailsResponse:
     transfer = complete_transfer_upload(db, settings, storage, transfer_id, token, payload)
     return _serialize_transfer_details(transfer, "sender", password_verified=True)
+
+
+@router.get(
+    "/inbox",
+    response_model=EmailInboxResponse,
+    summary="List ready incoming Cloud transfers addressed to an email",
+)
+def get_email_inbox(
+    request: Request,
+    email: Annotated[str, Query(min_length=3, max_length=255)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EmailInboxResponse:
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check(
+        f"email_inbox:{client_ip}",
+        max_requests=settings.inbox_lookup_rate_limit,
+        window_seconds=60,
+    )
+    try:
+        normalized = normalize_optional_email(email)
+    except ValueError as exc:
+        raise AppError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="invalid_email",
+            message=str(exc),
+        ) from exc
+    if normalized is None:
+        raise AppError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="invalid_email",
+            message="Enter a valid email address.",
+        )
+
+    entries = list_email_inbox_transfers(db, settings, normalized)
+    return EmailInboxResponse(
+        email=normalized,
+        transfers=[
+            EmailInboxTransferItem(
+                transfer_id=t.id,
+                sender_label=t.sender_label,
+                sender_email=t.sender_email,
+                recipient_email=normalized,
+                status=t.status,
+                file_count=len(t.files),
+                total_bytes=sum(f.size_bytes for f in t.files),
+                requires_password=t.password_hash is not None,
+                recipient_token=claim_token,
+                expires_at=t.expires_at,
+                created_at=t.created_at,
+                files=(
+                    [
+                        EmailInboxItemFile(
+                            file_id=f.id,
+                            original_name=f.original_name,
+                            size_bytes=f.size_bytes,
+                            mime_type=f.mime_type,
+                            is_risky=is_risky_filename(f.original_name),
+                        )
+                        for f in t.files
+                    ]
+                    if t.password_hash is None
+                    else []
+                ),
+            )
+            for t, claim_token in entries
+        ],
+    )
 
 
 @router.get(

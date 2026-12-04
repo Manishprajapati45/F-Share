@@ -145,8 +145,12 @@ class CloudApiClient {
     int maxDownloads = 5,
     bool enableShortCode = true,
     String? password,
+    String? senderEmail,
+    String? recipientEmail,
   }) async {
     final trimmedPassword = password?.trim();
+    final normalizedSenderEmail = senderEmail?.trim().toLowerCase();
+    final normalizedRecipientEmail = recipientEmail?.trim().toLowerCase();
     final resp = await _client.post(
       _uri('/api/v1/transfers'),
       headers: const {'Content-Type': 'application/json'},
@@ -158,6 +162,11 @@ class CloudApiClient {
         'enable_short_code': enableShortCode,
         if (trimmedPassword != null && trimmedPassword.isNotEmpty)
           'password': trimmedPassword,
+        if (normalizedSenderEmail != null && normalizedSenderEmail.isNotEmpty)
+          'sender_email': normalizedSenderEmail,
+        if (normalizedRecipientEmail != null &&
+            normalizedRecipientEmail.isNotEmpty)
+          'recipient_email': normalizedRecipientEmail,
       }),
     );
     final data = _decodeJsonOrThrow(resp);
@@ -181,7 +190,45 @@ class CloudApiClient {
       shortCodeExpiresAt:
           shortCodeExp != null ? DateTime.parse(shortCodeExp) : null,
       requiresPassword: data['requires_password'] as bool? ?? false,
+      senderEmail: data['sender_email'] as String?,
+      recipientEmail: data['recipient_email'] as String?,
     );
+  }
+
+  Future<List<EmailInboxTransfer>> fetchEmailInbox(String email) async {
+    final encoded = Uri.encodeQueryComponent(email.trim().toLowerCase());
+    final resp = await _client.get(
+      _uri('/api/v1/transfers/inbox?email=$encoded'),
+    );
+    final data = _decodeJsonOrThrow(resp);
+    final list = data['transfers'] as List<dynamic>? ?? const [];
+    return list.map((raw) {
+      final item = raw as Map<String, dynamic>;
+      final filesRaw = item['files'] as List<dynamic>? ?? const [];
+      return EmailInboxTransfer(
+        transferId: item['transfer_id'] as String,
+        senderLabel: item['sender_label'] as String? ?? 'Sender',
+        senderEmail: item['sender_email'] as String?,
+        recipientEmail: item['recipient_email'] as String,
+        status: item['status'] as String? ?? 'ready',
+        fileCount: item['file_count'] as int? ?? filesRaw.length,
+        totalBytes: item['total_bytes'] as int? ?? 0,
+        requiresPassword: item['requires_password'] as bool? ?? false,
+        recipientToken: item['recipient_token'] as String,
+        expiresAt: DateTime.parse(item['expires_at'] as String),
+        createdAt: DateTime.parse(item['created_at'] as String),
+        files: filesRaw.map((fRaw) {
+          final f = fRaw as Map<String, dynamic>;
+          return TransferFileItem(
+            id: f['file_id'] as String,
+            name: sanitizeFileName(f['original_name'] as String),
+            sizeBytes: f['size_bytes'] as int,
+            mimeType: f['mime_type'] as String? ?? 'application/octet-stream',
+            isRisky: f['is_risky'] as bool? ?? false,
+          );
+        }).toList(),
+      );
+    }).toList();
   }
 
   Future<({String transferId, String recipientToken, bool requiresPassword})>
@@ -623,6 +670,8 @@ class CloudApiClient {
       shareUrl: recipientToken != null
           ? '$_baseUrl/t/${data['transfer_id']}?token=$recipientToken'
           : null,
+      senderEmail: data['sender_email'] as String?,
+      recipientEmail: data['recipient_email'] as String?,
     );
   }
 

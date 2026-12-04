@@ -83,6 +83,8 @@ def create_transfer_session(
     transfer = Transfer(
         device_id=device_id,
         sender_label=payload.sender_label.strip(),
+        sender_email=payload.sender_email,
+        recipient_email=payload.recipient_email,
         sender_token_hash=hash_token(sender_token, settings.token_pepper),
         recipient_token_hash=hash_token(recipient_token, settings.token_pepper),
         short_code=short_code,
@@ -106,6 +108,7 @@ def create_transfer_session(
                 "ttl_hours": payload.ttl_hours,
                 "has_short_code": short_code is not None,
                 "requires_password": password_digest is not None,
+                "has_recipient_email": payload.recipient_email is not None,
             },
         )
     )
@@ -710,3 +713,41 @@ def report_transfer_progress(
         },
     )
     return transfer, progress
+
+
+def list_email_inbox_transfers(
+    db: Session,
+    settings: Settings,
+    normalized_email: str,
+) -> list[tuple[Transfer, str]]:
+    """Return completed active transfers for [normalized_email] with scoped claim tokens."""
+    now = datetime.now(UTC)
+    stmt = (
+        select(Transfer)
+        .options(selectinload(Transfer.files))
+        .where(
+            Transfer.recipient_email == normalized_email,
+            Transfer.status.in_(("ready", "accepted")),
+        )
+        .order_by(Transfer.created_at.desc())
+        .limit(50)
+    )
+    transfers = db.execute(stmt).scalars().all()
+    items: list[tuple[Transfer, str]] = []
+    for transfer in transfers:
+        if _ensure_utc(transfer.expires_at) <= now:
+            continue
+        if transfer.download_count >= transfer.max_downloads:
+            continue
+        claim_exp = min(
+            _ensure_utc(transfer.expires_at),
+            now + timedelta(minutes=settings.short_code_ttl_minutes),
+        )
+        claim_token = create_scoped_recipient_claim(
+            transfer_id=transfer.id,
+            token_version=transfer.token_version,
+            expires_at_epoch=int(claim_exp.timestamp()),
+            secret_key=settings.secret_key,
+        )
+        items.append((transfer, claim_token))
+    return items

@@ -57,6 +57,8 @@ class Transfer(Base):
         Uuid(as_uuid=True), ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
     )
     sender_label: Mapped[str] = mapped_column(String(120), nullable=False, default="Guest Device")
+    sender_email: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
+    recipient_email: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
     sender_token_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     recipient_token_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     short_code: Mapped[str | None] = mapped_column(

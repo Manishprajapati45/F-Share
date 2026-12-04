@@ -15,16 +15,19 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _backendController;
+  late final TextEditingController _emailController;
 
   @override
   void initState() {
     super.initState();
     _backendController = TextEditingController(text: widget.appState.backendUrl);
+    _emailController = TextEditingController(text: widget.appState.userEmail);
   }
 
   @override
   void dispose() {
     _backendController.dispose();
+    _emailController.dispose();
     super.dispose();
   }
 
@@ -82,6 +85,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
+                'Your Cloud Email (Gmail)',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'Gmail / Email for Cloud Inbox',
+                  hintText: 'you@gmail.com',
+                  prefixIcon: Icon(Icons.alternate_email_rounded),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  FilledButton.tonal(
+                    onPressed: () async {
+                      final ok =
+                          await widget.appState.setUserEmail(_emailController.text);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Cloud email updated.'
+                                : (widget.appState.lastError ??
+                                    'Enter a valid email address.'),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Save Email'),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Used to receive Blip-style Cloud files sent to your email.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
                 'Default Transfer Preference',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
@@ -116,6 +175,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
+                'Your Cloud Email (Gmail)',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'Gmail / Email for Cloud Inbox',
+                  hintText: 'you@gmail.com',
+                  prefixIcon: Icon(Icons.alternate_email_rounded),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  FilledButton.tonal(
+                    onPressed: () async {
+                      final ok =
+                          await widget.appState.setUserEmail(_emailController.text);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Cloud email updated.'
+                                : (widget.appState.lastError ??
+                                    'Enter a valid email address.'),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Save Email'),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Used to receive Blip-style Cloud files sent to your email.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
                 'Security & Safety',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
@@ -139,6 +254,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: const Text(
                   'Downloaded files are never executed automatically.',
                 ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Your Cloud Email (Gmail)',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'Gmail / Email for Cloud Inbox',
+                  hintText: 'you@gmail.com',
+                  prefixIcon: Icon(Icons.alternate_email_rounded),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  FilledButton.tonal(
+                    onPressed: () async {
+                      final ok =
+                          await widget.appState.setUserEmail(_emailController.text);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Cloud email updated.'
+                                : (widget.appState.lastError ??
+                                    'Enter a valid email address.'),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Save Email'),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Used to receive Blip-style Cloud files sent to your email.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

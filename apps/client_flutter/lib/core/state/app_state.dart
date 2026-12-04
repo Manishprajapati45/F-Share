@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -62,7 +63,12 @@ class AppState extends ChangeNotifier {
     _localDiscovery = localDiscovery ??
         LocalDiscoveryService(localDeviceId: deviceId);
     _lanClient = lanClient ?? LocalLanClient(localDeviceId: deviceId);
+    unawaited(_loadPersistedPrefs());
   }
+
+  static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+  static bool isValidEmail(String raw) =>
+      _emailRegex.hasMatch(raw.trim().toLowerCase());
 
   final CloudApiClient _cloudClient;
   late final TransferRealtimeClient _realtimeClient;
@@ -79,6 +85,8 @@ class AppState extends ChangeNotifier {
   TransferMode _defaultMode = TransferMode.hybrid;
   String _deviceName = _resolveDefaultDeviceName();
   String _backendUrl = _defaultApiBaseUrl;
+  String _userEmail = '';
+  bool _isInboxLoading = false;
   bool _requireManualAccept = true;
   bool _warnRiskyFileTypes = true;
   int _cloudExpiryHours = 24;
@@ -105,6 +113,8 @@ class AppState extends ChangeNotifier {
   final List<TransferSession> _transferHistory = [];
   final List<DiscoveredPeer> _nearbyPeers = [];
   final List<DiscoveredPeer> _savedDevices = [];
+  final List<String> _recentRecipientEmails = [];
+  final List<EmailInboxTransfer> _emailInboxTransfers = [];
   final Map<String, TransferCancelToken> _cancelTokens = {};
   final Map<String, _SpeedSample> _speedSamples = {};
 
@@ -113,6 +123,12 @@ class AppState extends ChangeNotifier {
   TransferMode get defaultMode => _defaultMode;
   String get deviceName => _deviceName;
   String get backendUrl => _backendUrl;
+  String get userEmail => _userEmail;
+  bool get isInboxLoading => _isInboxLoading;
+  List<String> get recentRecipientEmails =>
+      List.unmodifiable(_recentRecipientEmails);
+  List<EmailInboxTransfer> get emailInboxTransfers =>
+      List.unmodifiable(_emailInboxTransfers);
   bool get requireManualAccept => _requireManualAccept;
   bool get warnRiskyFileTypes => _warnRiskyFileTypes;
   int get cloudExpiryHours => _cloudExpiryHours;
@@ -158,12 +174,16 @@ class AppState extends ChangeNotifier {
     if (index == _selectedDestinationIndex) return;
     _selectedDestinationIndex = index;
     notifyListeners();
+    if (index == 2 && _userEmail.isNotEmpty) {
+      unawaited(refreshEmailInbox());
+    }
   }
 
   void setThemeMode(ThemeMode mode) {
     if (_themeMode == mode) return;
     _themeMode = mode;
     notifyListeners();
+    unawaited(_savePersistedPrefs());
   }
 
   void setDefaultMode(TransferMode mode) {
@@ -177,6 +197,7 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty || trimmed == _deviceName) return;
     _deviceName = trimmed;
     notifyListeners();
+    unawaited(_savePersistedPrefs());
   }
 
   void setBackendUrl(String url) {
@@ -185,6 +206,179 @@ class AppState extends ChangeNotifier {
     _backendUrl = trimmed;
     _cloudClient.updateBaseUrl(trimmed);
     notifyListeners();
+    unawaited(_savePersistedPrefs());
+  }
+
+  Future<bool> setUserEmail(
+    String email, {
+    bool refreshInbox = true,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      _userEmail = '';
+      _emailInboxTransfers.clear();
+      notifyListeners();
+      await _savePersistedPrefs();
+      return true;
+    }
+    if (!isValidEmail(normalized)) {
+      _lastError = 'Enter a valid email address (for example name@gmail.com).';
+      notifyListeners();
+      return false;
+    }
+    _userEmail = normalized;
+    _lastError = null;
+    notifyListeners();
+    await _savePersistedPrefs();
+    if (refreshInbox) {
+      await refreshEmailInbox();
+    }
+    return true;
+  }
+
+  void addRecentRecipientEmail(String email) {
+    final normalized = email.trim().toLowerCase();
+    if (!isValidEmail(normalized)) return;
+    _recentRecipientEmails.remove(normalized);
+    _recentRecipientEmails.insert(0, normalized);
+    if (_recentRecipientEmails.length > 8) {
+      _recentRecipientEmails.removeRange(8, _recentRecipientEmails.length);
+    }
+    notifyListeners();
+    unawaited(_savePersistedPrefs());
+  }
+
+  Future<void> refreshEmailInbox({String? overrideEmail}) async {
+    final target = (overrideEmail ?? _userEmail).trim().toLowerCase();
+    if (target.isEmpty || !isValidEmail(target)) return;
+    _isInboxLoading = true;
+    notifyListeners();
+    try {
+      final items = await _cloudClient.fetchEmailInbox(target);
+      _isCloudBackendConnected = true;
+      _emailInboxTransfers
+        ..clear()
+        ..addAll(items);
+    } catch (e) {
+      _lastError = e.toString();
+    } finally {
+      _isInboxLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<TransferSession?> openEmailInboxTransfer(
+    EmailInboxTransfer item, {
+    String? password,
+  }) async {
+    final session = await inspectIncomingTransfer(
+      transferId: item.transferId,
+      token: item.recipientToken,
+      password: password,
+    );
+    return session;
+  }
+
+  Future<bool> rejectEmailInboxTransfer(EmailInboxTransfer item) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      await _cloudClient.rejectTransfer(
+        transferId: item.transferId,
+        recipientToken: item.recipientToken,
+      );
+      _emailInboxTransfers.removeWhere((t) => t.transferId == item.transferId);
+      if (_inspectedIncomingTransfer?.id == item.transferId) {
+        _inspectedIncomingTransfer = null;
+      }
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _loadPersistedPrefs() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final file = File('${dir.path}${Platform.pathSeparator}fshare_prefs.json');
+      if (!await file.exists()) return;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map<String, dynamic>) return;
+
+      var changed = false;
+      final savedBackend = decoded['backendUrl'] as String?;
+      if (savedBackend != null &&
+          savedBackend.trim().isNotEmpty &&
+          savedBackend.trim() != _backendUrl) {
+        _backendUrl = savedBackend.trim();
+        _cloudClient.updateBaseUrl(_backendUrl);
+        changed = true;
+      }
+      final savedName = decoded['deviceName'] as String?;
+      if (savedName != null && savedName.trim().isNotEmpty) {
+        _deviceName = savedName.trim();
+        changed = true;
+      }
+      final savedEmail = decoded['userEmail'] as String?;
+      if (savedEmail != null && isValidEmail(savedEmail)) {
+        _userEmail = savedEmail.trim().toLowerCase();
+        changed = true;
+      }
+      final savedContacts = decoded['recentRecipientEmails'] as List<dynamic>?;
+      if (savedContacts != null) {
+        _recentRecipientEmails
+          ..clear()
+          ..addAll(
+            savedContacts
+                .whereType<String>()
+                .map((e) => e.trim().toLowerCase())
+                .where(isValidEmail)
+                .take(8),
+          );
+        changed = true;
+      }
+      final savedTheme = decoded['themeMode'] as String?;
+      if (savedTheme != null) {
+        for (final m in ThemeMode.values) {
+          if (m.name == savedTheme && m != _themeMode) {
+            _themeMode = m;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        notifyListeners();
+        if (_userEmail.isNotEmpty) {
+          unawaited(refreshEmailInbox());
+        }
+      }
+    } catch (_) {
+      // Ignore in headless tests or unsupported storage sandboxes
+    }
+  }
+
+  Future<void> _savePersistedPrefs() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      await dir.create(recursive: true);
+      final file = File('${dir.path}${Platform.pathSeparator}fshare_prefs.json');
+      await file.writeAsString(
+        jsonEncode({
+          'backendUrl': _backendUrl,
+          'deviceName': _deviceName,
+          'userEmail': _userEmail,
+          'recentRecipientEmails': _recentRecipientEmails,
+          'themeMode': _themeMode.name,
+        }),
+      );
+    } catch (_) {
+      // Ignore in headless unit tests without path_provider plugin
+    }
   }
 
   void setRequireManualAccept(bool value) {
@@ -265,7 +459,18 @@ class AppState extends ChangeNotifier {
   Future<TransferSession?> startCloudUpload({
     bool enableShortCode = true,
     String? password,
+    String? recipientEmail,
   }) async {
+    final normalizedRecipient = recipientEmail?.trim().toLowerCase();
+    if (normalizedRecipient != null &&
+        normalizedRecipient.isNotEmpty &&
+        !isValidEmail(normalizedRecipient)) {
+      _lastError =
+          'Enter a valid recipient Gmail/email address (for example friend@gmail.com).';
+      notifyListeners();
+      return null;
+    }
+
     final filesToSend =
         _stagedSendFiles.where((f) => f.localPath != null).toList();
     if (filesToSend.isEmpty) {
@@ -300,6 +505,11 @@ class AppState extends ChangeNotifier {
         maxDownloads: _maxDownloads,
         enableShortCode: enableShortCode,
         password: password,
+        senderEmail: _userEmail.isNotEmpty ? _userEmail : null,
+        recipientEmail:
+            normalizedRecipient != null && normalizedRecipient.isNotEmpty
+                ? normalizedRecipient
+                : null,
       );
       _isCloudBackendConnected = true;
       _cancelTokens[session.id] = cancelToken;
@@ -376,6 +586,9 @@ class AppState extends ChangeNotifier {
       _transferHistory.insert(0, finalShare);
       _latestCompletedShare = finalShare;
       _stagedSendFiles.clear();
+      if (normalizedRecipient != null && normalizedRecipient.isNotEmpty) {
+        addRecentRecipientEmail(normalizedRecipient);
+      }
       _subscribeToShareEvents(finalShare.id, finalShare.senderToken!);
       return finalShare;
     } catch (e) {
@@ -413,6 +626,17 @@ class AppState extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
+      final rawUri = Uri.tryParse(rawInput.trim());
+      if (rawUri != null &&
+          (rawUri.scheme == 'http' || rawUri.scheme == 'https') &&
+          rawUri.host.isNotEmpty) {
+        final origin =
+            '${rawUri.scheme}://${rawUri.host}${rawUri.hasPort ? ':${rawUri.port}' : ''}';
+        if (origin != _cloudClient.baseUrl) {
+          setBackendUrl(origin);
+        }
+      }
+
       String transferId;
       String token;
       if (looksLikeShortCode(rawInput)) {
@@ -978,6 +1202,7 @@ class AppState extends ChangeNotifier {
     DiscoveredPeer? preferredPeer,
     bool enableShortCode = true,
     String? password,
+    String? recipientEmail,
   }) async {
     _autoRouteNote = null;
     _lastError = null;
@@ -987,6 +1212,18 @@ class AppState extends ChangeNotifier {
       _lastError = 'Pick at least one local file before sharing.';
       notifyListeners();
       return false;
+    }
+
+    final normalizedEmail = recipientEmail?.trim().toLowerCase();
+    if (normalizedEmail != null && normalizedEmail.isNotEmpty) {
+      _autoRouteNote = 'Sending over Cloud to $normalizedEmail';
+      notifyListeners();
+      final cloudSession = await startCloudUpload(
+        enableShortCode: enableShortCode,
+        password: password,
+        recipientEmail: normalizedEmail,
+      );
+      return cloudSession != null;
     }
 
     final candidatePeer = preferredPeer ??

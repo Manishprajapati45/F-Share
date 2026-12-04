@@ -17,6 +17,7 @@ class HomeScreen extends StatelessWidget {
   Future<void> _pickAndSendFiles(
     BuildContext context, {
     DiscoveredPeer? preferredPeer,
+    String? recipientEmail,
   }) async {
     if (preferredPeer != null) {
       appState.selectLanPeer(preferredPeer);
@@ -43,7 +44,12 @@ class HomeScreen extends StatelessWidget {
     }
 
     appState.navigateTo(AppRouteId.transferProgress.index);
-    unawaited(appState.sendFilesAutomatically(preferredPeer: preferredPeer));
+    unawaited(
+      appState.sendFilesAutomatically(
+        preferredPeer: preferredPeer,
+        recipientEmail: recipientEmail,
+      ),
+    );
   }
 
   @override
@@ -164,6 +170,14 @@ class HomeScreen extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
+        const SizedBox(height: 20),
+        _CloudEmailSection(
+          appState: appState,
+          onSendToEmail: (email) => _pickAndSendFiles(
+            context,
+            recipientEmail: email,
+          ),
+        ),
       ],
     );
   }
@@ -715,5 +729,222 @@ String _platformLabel(String raw) {
       return 'Linux';
     default:
       return raw.isEmpty ? 'Device' : raw;
+  }
+}
+
+class _CloudEmailSection extends StatefulWidget {
+  const _CloudEmailSection({
+    required this.appState,
+    required this.onSendToEmail,
+  });
+
+  final AppState appState;
+  final Future<void> Function(String email) onSendToEmail;
+
+  @override
+  State<_CloudEmailSection> createState() => _CloudEmailSectionState();
+}
+
+class _CloudEmailSectionState extends State<_CloudEmailSection> {
+  final TextEditingController _emailController = TextEditingController();
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitEmail([String? overrideEmail]) async {
+    final candidate = (overrideEmail ?? _emailController.text).trim().toLowerCase();
+    if (!AppState.isValidEmail(candidate)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter a valid Gmail / email (e.g. friend@gmail.com).'),
+        ),
+      );
+      return;
+    }
+    if (overrideEmail == null) {
+      _emailController.text = candidate;
+    }
+    await widget.onSendToEmail(candidate);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final recents = widget.appState.recentRecipientEmails;
+    final myEmail = widget.appState.userEmail;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(
+              Icons.cloud_upload_rounded,
+              color: AppColors.gold,
+              size: 20,
+            ),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Cloud',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (myEmail.isNotEmpty)
+              Flexible(
+                child: Text(
+                  myEmail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Send to someone by Gmail / Email anywhere across networks',
+                style: TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _emailController,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _submitEmail(),
+                      decoration: const InputDecoration(
+                        hintText: 'friend@gmail.com',
+                        prefixIcon: Icon(
+                          Icons.alternate_email_rounded,
+                          color: AppColors.gold,
+                        ),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Material(
+                    color: AppColors.gold,
+                    borderRadius: BorderRadius.circular(999),
+                    child: InkWell(
+                      onTap: _submitEmail,
+                      borderRadius: BorderRadius.circular(999),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        child: Text(
+                          'Send',
+                          style: TextStyle(
+                            color: AppColors.background,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (recents.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Recent Cloud Contacts',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final email in recents.take(4)) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF141416),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.person_rounded,
+                            color: AppColors.gold,
+                            size: 18,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: () => _submitEmail(email),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.gold,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text(
+                            'Send',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }

@@ -50,7 +50,7 @@ const List<AppDestination> appDestinations = [
     label: 'Receive',
     icon: Icons.download_outlined,
     selectedIcon: Icons.download_rounded,
-    isPrimaryMobile: false,
+    isPrimaryMobile: true,
   ),
   AppDestination(
     id: AppRouteId.nearby,
@@ -85,7 +85,7 @@ const List<AppDestination> appDestinations = [
     label: 'History',
     icon: Icons.history_outlined,
     selectedIcon: Icons.history_rounded,
-    isPrimaryMobile: true,
+    isPrimaryMobile: false,
   ),
   AppDestination(
     id: AppRouteId.devices,

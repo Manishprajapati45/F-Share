@@ -93,6 +93,8 @@ class TransferSession {
     this.passwordVerified = true,
     this.bytesPerSecond = 0,
     this.errorMessage,
+    this.senderEmail,
+    this.recipientEmail,
   });
 
   final String id;
@@ -115,6 +117,8 @@ class TransferSession {
   final bool passwordVerified;
   final double bytesPerSecond;
   final String? errorMessage;
+  final String? senderEmail;
+  final String? recipientEmail;
 
   TransferSession copyWith({
     List<TransferFileItem>? files,
@@ -128,6 +132,8 @@ class TransferSession {
     bool? passwordVerified,
     double? bytesPerSecond,
     String? errorMessage,
+    String? senderEmail,
+    String? recipientEmail,
   }) {
     return TransferSession(
       id: id,
@@ -150,6 +156,8 @@ class TransferSession {
       passwordVerified: passwordVerified ?? this.passwordVerified,
       bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
       errorMessage: errorMessage ?? this.errorMessage,
+      senderEmail: senderEmail ?? this.senderEmail,
+      recipientEmail: recipientEmail ?? this.recipientEmail,
     );
   }
 
@@ -215,4 +223,35 @@ class DiscoveredPeer {
       isOnline: isOnline ?? this.isOnline,
     );
   }
+}
+
+@immutable
+class EmailInboxTransfer {
+  const EmailInboxTransfer({
+    required this.transferId,
+    required this.senderLabel,
+    required this.recipientEmail,
+    required this.status,
+    required this.fileCount,
+    required this.totalBytes,
+    required this.requiresPassword,
+    required this.recipientToken,
+    required this.expiresAt,
+    required this.createdAt,
+    required this.files,
+    this.senderEmail,
+  });
+
+  final String transferId;
+  final String senderLabel;
+  final String? senderEmail;
+  final String recipientEmail;
+  final String status;
+  final int fileCount;
+  final int totalBytes;
+  final bool requiresPassword;
+  final String recipientToken;
+  final DateTime expiresAt;
+  final DateTime createdAt;
+  final List<TransferFileItem> files;
 }
