@@ -280,11 +280,12 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                     icon: const Icon(Icons.search_rounded),
                     label: const Text('Inspect Transfer'),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: isBusy ? null : _scanQrCode,
-                    icon: const Icon(Icons.qr_code_scanner_rounded),
-                    label: const Text('Scan QR Code'),
-                  ),
+                  if (QrScannerScreen.isCameraSupported)
+                    OutlinedButton.icon(
+                      onPressed: isBusy ? null : _scanQrCode,
+                      icon: const Icon(Icons.qr_code_scanner_rounded),
+                      label: const Text('Scan QR Code'),
+                    ),
                 ],
               ),
             ],

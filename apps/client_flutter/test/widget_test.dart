@@ -2,6 +2,7 @@ import 'package:client_flutter/app/app.dart';
 import 'package:client_flutter/app/navigation/app_destinations.dart';
 import 'package:client_flutter/core/state/app_state.dart';
 import 'package:client_flutter/core/utils/formatters.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -82,6 +83,31 @@ void main() {
     expect(find.text('More Tools'), findsOneWidget);
     expect(find.text('Transfer History'), findsOneWidget);
     expect(find.text('Live Sharing & Speed'), findsNothing);
+  });
+
+  testWidgets('Laptop/Desktop hides QR scanner while keeping QR generator', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final appState = AppState();
+    await tester.pumpWidget(FileShareApp(appState: appState));
+    await tester.pumpAndSettle();
+
+    appState.navigateTo(AppRouteId.receive.index);
+    await tester.pumpAndSettle();
+    expect(find.text('Receive Files'), findsOneWidget);
+    expect(find.text('Scan QR Code'), findsNothing);
+
+    appState.navigateTo(AppRouteId.qrShare.index);
+    await tester.pumpAndSettle();
+    expect(find.text('QR Code & Link Sharing'), findsOneWidget);
   });
 
   test('Speed & ETA formatters format transfer throughput cleanly', () {

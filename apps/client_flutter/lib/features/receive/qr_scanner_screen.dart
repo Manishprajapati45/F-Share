@@ -1,17 +1,17 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../app/theme/app_theme.dart';
 
-/// Full-screen built-in QR code camera scanner for receiving F-Share transfers.
+/// Full-screen built-in QR code camera scanner for phones (Android & iOS).
 class QrScannerScreen extends StatefulWidget {
   const QrScannerScreen({super.key});
 
   static bool get isCameraSupported =>
-      !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   @override
   State<QrScannerScreen> createState() => _QrScannerScreenState();
@@ -92,7 +92,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    'Camera QR scanning is available on Android, iOS, and macOS',
+                    'Camera QR scanning is available on mobile phones only',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: AppColors.textPrimary,
@@ -102,7 +102,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'On this desktop OS, paste the Cloud Share Link or enter the 6-character Short Code on the Receive screen.',
+                    'On laptops and desktops, generate a QR code when sending, or paste a Cloud Share Link / 6-character Short Code on the Receive screen.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: AppColors.textSecondary,
