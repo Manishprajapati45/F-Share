@@ -37,6 +37,28 @@ def sanitize_filename(raw_name: str) -> str:
     return cleaned[:255]
 
 
+def sanitize_relative_path(raw_path: str | None) -> str | None:
+    """Validate and normalize a safe relative POSIX folder path, or raise ValueError."""
+    if raw_path is None:
+        return None
+    if "\x00" in raw_path:
+        raise ValueError("Relative path must not contain null bytes.")
+    normalized = _CONTROL_CHARS_RE.sub("", raw_path.replace("\\", "/")).strip()
+    if not normalized:
+        return None
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise ValueError("Relative path must not be absolute or include a drive prefix.")
+    parts = [part.strip() for part in normalized.split("/") if part.strip()]
+    if not parts:
+        return None
+    if any(part in {".", ".."} for part in parts):
+        raise ValueError("Relative path must not contain directory traversal segments.")
+    joined = "/".join(parts)
+    if len(joined) > 512:
+        raise ValueError("Relative path exceeds 512 characters.")
+    return joined
+
+
 def safe_content_disposition_filename(filename: str) -> str:
     """Produce a header-safe ASCII filename for Content-Disposition attachment headers."""
     cleaned = sanitize_filename(filename)

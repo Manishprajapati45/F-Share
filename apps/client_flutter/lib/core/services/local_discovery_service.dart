@@ -255,28 +255,49 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
     required this.localDeviceId,
     LocalDiscoveryBackend? backend,
     Future<List<String>> Function()? localIpsProvider,
+    this.peerStaleTimeout = const Duration(seconds: 90),
   })  : _backend = backend ?? BonsoirDiscoveryBackend(),
         _localIpsProvider = localIpsProvider ??
             (backend == null
                 ? _collectLocalIpv4Addresses
                 : (() async => const []));
 
-  final String localDeviceId;
+  String localDeviceId;
   final LocalDiscoveryBackend _backend;
   final Future<List<String>> Function() _localIpsProvider;
+  final Duration peerStaleTimeout;
 
   final StreamController<List<DiscoveredPeer>> _peersController =
       StreamController<List<DiscoveredPeer>>.broadcast();
   final Map<String, DiscoveredPeer> _peers = {};
   StreamSubscription<LocalDiscoverySignal>? _signalSub;
+  Timer? _pruneTimer;
+  Set<String> _knownLocalIps = const {};
+  int? _activeAdvertisePort;
+  String? _activeFingerprint;
 
   DiscoveryStatus _status = DiscoveryStatus.stopped;
   String? _statusDetail;
 
   DiscoveryStatus get status => _status;
   String? get statusDetail => _statusDetail;
+  List<String> get knownLocalIps => List.unmodifiable(_knownLocalIps);
   List<DiscoveredPeer> get currentPeers =>
       List.unmodifiable(_sortedPeers());
+
+  void upsertManualPeer(DiscoveredPeer peer) {
+    if (peer.id == localDeviceId) return;
+    _peers[peer.id] = peer;
+    _peersController.add(_sortedPeers());
+  }
+
+  void updateLocalDeviceId(String id) {
+    final cleaned = id.trim();
+    if (cleaned.isNotEmpty) {
+      localDeviceId = cleaned;
+      _peers.remove(cleaned);
+    }
+  }
 
   @override
   bool get isSupportedOnCurrentPlatform =>
@@ -306,6 +327,9 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
 
     try {
       final localIps = await _localIpsProvider();
+      _knownLocalIps = localIps.toSet();
+      _activeAdvertisePort = advertisePort;
+      _activeFingerprint = fingerprint;
       await _backend.startBroadcast(
         serviceName: 'FileShare-$alias',
         port: advertisePort,
@@ -319,6 +343,11 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
         },
       );
       await _backend.startDiscovery();
+      _pruneTimer?.cancel();
+      _pruneTimer = Timer.periodic(
+        const Duration(seconds: 20),
+        (_) => pruneStalePeers(),
+      );
       _status = DiscoveryStatus.active;
       _statusDetail = 'Broadcasting & scanning on local Wi-Fi/LAN';
     } catch (e) {
@@ -340,6 +369,8 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
 
   @override
   Future<void> stopDiscovery() async {
+    _pruneTimer?.cancel();
+    _pruneTimer = null;
     await _signalSub?.cancel();
     _signalSub = null;
     await _backend.stopDiscovery();
@@ -350,17 +381,52 @@ class LocalDiscoveryService implements LocalDiscoveryPort {
     _peersController.add(const []);
   }
 
+  bool _isSelfEchoPeer(DiscoveredPeer peer) {
+    if (peer.id == localDeviceId) return true;
+    if (_activeFingerprint != null &&
+        peer.fingerprint != null &&
+        peer.fingerprint!.toLowerCase() == _activeFingerprint!.toLowerCase()) {
+      return true;
+    }
+    if (_knownLocalIps.isNotEmpty) {
+      final peerIps = [peer.address, ...peer.fallbackAddresses];
+      final sharesLocalIp = peerIps.any(_knownLocalIps.contains);
+      if (sharesLocalIp &&
+          (_activeAdvertisePort == null || peer.port == _activeAdvertisePort)) {
+        return true;
+      }
+      // Also ignore stale cached sessions from the same NIC on a previously restarted port
+      if (sharesLocalIp &&
+          peer.id.startsWith('dev_') &&
+          _activeAdvertisePort != null &&
+          peer.port != _activeAdvertisePort) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void pruneStalePeers([DateTime? nowOverride]) {
+    final cutoff = (nowOverride ?? DateTime.now()).subtract(peerStaleTimeout);
+    final before = _peers.length;
+    _peers.removeWhere((_, peer) => peer.lastSeen.isBefore(cutoff));
+    if (_peers.length != before) {
+      _peersController.add(_sortedPeers());
+    }
+  }
+
   void _handleSignal(LocalDiscoverySignal signal) {
     switch (signal) {
       case PeerUpsertedSignal(:final peer):
-        if (peer.id == localDeviceId) return; // Ignore own mDNS echo
+        if (_isSelfEchoPeer(peer)) return; // Ignore own or stale local-IP mDNS echo
         _peers[peer.id] = peer;
         _peersController.add(_sortedPeers());
       case PeerLostSignal(:final peerIdOrServiceName):
         _peers.removeWhere(
           (id, peer) =>
               id == peerIdOrServiceName ||
-              'FileShare-${peer.displayName}' == peerIdOrServiceName,
+              'FileShare-${peer.displayName}' == peerIdOrServiceName ||
+              'F-Share-${peer.displayName}' == peerIdOrServiceName,
         );
         _peersController.add(_sortedPeers());
     }

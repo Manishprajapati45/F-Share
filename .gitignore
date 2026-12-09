@@ -37,3 +37,9 @@ apps/client_flutter/macos/Pods/
 # Built Android APKs & macOS DMGs (distributed via GitHub Releases)
 APK_OUTPUT/*.apk
 MAC_OUTPUT/*.dmg
+apps/client_flutter/dist/
+
+# Android release signing secrets (never commit keystores or key.properties)
+apps/client_flutter/android/key.properties
+*.jks
+*.keystore

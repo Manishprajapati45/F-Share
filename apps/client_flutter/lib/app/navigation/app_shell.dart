@@ -109,12 +109,13 @@ class AppShell extends StatelessWidget {
                   ),
                   title: Text(currentDestination.label),
                   actions: [
-                    IconButton(
-                      tooltip: 'Settings',
-                      onPressed: () =>
-                          appState.navigateTo(AppRouteId.settings.index),
-                      icon: const Icon(Icons.settings_rounded),
-                    ),
+                    if (currentDestination.id != AppRouteId.settings)
+                      IconButton(
+                        tooltip: 'Settings',
+                        onPressed: () =>
+                            appState.navigateTo(AppRouteId.settings.index),
+                        icon: const Icon(Icons.settings_rounded),
+                      ),
                   ],
                 ),
           body: SafeArea(child: content),

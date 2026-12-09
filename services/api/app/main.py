@@ -11,6 +11,7 @@ from app.api.router import api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import SecurityAndRequestContextMiddleware, configure_logging
+from app.core.redis_store import ephemeral_store
 from app.db.session import get_session_factory
 from app.services.cleanup_service import cleanup_expired_transfers
 from app.services.storage_service import get_storage_service
@@ -34,6 +35,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     """Application factory for the FileShare control-plane FastAPI server."""
     settings = custom_settings or get_settings()
     configure_logging(settings.app_env)
+    ephemeral_store.configure(settings.redis_url)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -63,7 +65,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
             "Authorization",
             "Content-Type",

@@ -73,6 +73,23 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Configure optional Android release keystore signing
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        working-directory: apps/client_flutter/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > upload-keystore.jks
+          {
+            printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'storeFile=../upload-keystore.jks\n'
+          } > key.properties
+
       - name: Build Android APK & AAB
         working-directory: apps/client_flutter
         run: |
@@ -80,8 +97,13 @@ jobs:
           flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL"
           flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL"
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/FileShare-android.apk
-          cp build/app/outputs/bundle/release/app-release.aab dist/FileShare-android.aab
+          cp build/app/outputs/flutter-apk/app-release.apk dist/F-Share-android.apk
+          cp build/app/outputs/bundle/release/app-release.aab dist/F-Share-android.aab
+
+      - name: Clean up temporary keystore files
+        if: always()
+        working-directory: apps/client_flutter/android
+        run: rm -f upload-keystore.jks key.properties
 
       - uses: actions/upload-artifact@v4
         with:
@@ -107,7 +129,7 @@ jobs:
           flutter pub get
           flutter build windows --release --dart-define="API_BASE_URL=$env:API_BASE_URL"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "dist/FileShare-windows-x64.zip" -Force
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "dist/F-Share-windows-x64.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
@@ -137,7 +159,7 @@ jobs:
           flutter pub get
           flutter build linux --release --dart-define=API_BASE_URL="$API_BASE_URL"
           mkdir -p dist
-          tar -czf dist/FileShare-linux-x64.tar.gz -C build/linux/x64/release/bundle .
+          tar -czf dist/F-Share-linux-x64.tar.gz -C build/linux/x64/release/bundle .
 
       - uses: actions/upload-artifact@v4
         with:
@@ -165,8 +187,8 @@ jobs:
           APP_PATH=$(find build/macos/Build/Products/Release -maxdepth 1 -name "*.app" | head -n 1)
           cp -R "$APP_PATH" /tmp/dmg_stage/F-Share.app
           ln -s /Applications /tmp/dmg_stage/Applications
-          hdiutil create -volname "F-Share" -srcfolder /tmp/dmg_stage -ov -format UDZO dist/FileShare-macos.dmg
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/FileShare-macos.zip
+          hdiutil create -volname "F-Share" -srcfolder /tmp/dmg_stage -ov -format UDZO dist/F-Share-macos.dmg
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/F-Share-macos.zip
           rm -rf /tmp/dmg_stage
 
       - uses: actions/upload-artifact@v4
@@ -192,7 +214,7 @@ jobs:
           flutter pub get
           flutter build ios --release --no-codesign --dart-define=API_BASE_URL="$API_BASE_URL"
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent build/ios/iphoneos/Runner.app dist/FileShare-ios-unsigned.zip
+          ditto -c -k --sequesterRsrc --keepParent build/ios/iphoneos/Runner.app dist/F-Share-ios-unsigned.zip
 
       - uses: actions/upload-artifact@v4
         with:
@@ -216,16 +238,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref_name }}
-          name: "FileShare ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref_name }}"
+          name: "F-Share ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref_name }}"
           generate_release_notes: true
           files: release-assets/*
           body: |
             ## Download & Install
 
-            - **Android (`FileShare-android.apk`):** Download and install on Android phones/tablets (`FileShare-android.aab` is included for Google Play uploads).
-            - **Windows (`FileShare-windows-x64.zip`):** Unzip and double-click `client_flutter.exe`.
-            - **Linux (`FileShare-linux-x64.tar.gz`):** Extract with `tar -xzf FileShare-linux-x64.tar.gz` and run `./client_flutter`.
-            - **macOS (`FileShare-macos.dmg` or `FileShare-macos.zip`):** Open `FileShare-macos.dmg` and drag `FileShare.app` into `Applications` (if macOS warns on first launch, Right-click -> Open since unsigned builds are not Apple-notarized).
-            - **iPhone / iPad (`FileShare-ios-unsigned.zip`):** Unsigned build for Xcode/Apple Developer signing (`TestFlight` / App Store distribution requires an Apple Developer Program account).
+            - **Android (`F-Share-android.apk`):** Download and install on Android phones/tablets (`F-Share-android.aab` is included for Google Play uploads).
+            - **Windows (`F-Share-windows-x64.zip`):** Unzip and double-click `F-Share.exe`.
+            - **Linux (`F-Share-linux-x64.tar.gz`):** Extract with `tar -xzf F-Share-linux-x64.tar.gz` and run `./f-share`.
+            - **macOS (`F-Share-macos.dmg` or `F-Share-macos.zip`):** Open `F-Share-macos.dmg` and drag `F-Share.app` into `Applications` (if macOS warns on first launch, Right-click -> Open since unsigned builds are not Apple-notarized).
+            - **iPhone / iPad (`F-Share-ios-unsigned.zip`):** Unsigned build for Xcode/Apple Developer signing (`TestFlight` / App Store distribution requires an Apple Developer Program account).
 
-            > **Cloud Server URL:** Built with default API URL `${{ env.API_BASE_URL }}`. Nearby LAN Mode works without any server; for Cloud Mode across different networks, open **Settings -> Backend URL** in the app or rebuild with `--dart-define=API_BASE_URL=https://your-domain.com`.
+            > **Cloud Server URL:** Built with default API URL `${{ env.API_BASE_URL }}`. Nearby LAN Mode works without any server; for Cloud Mode across different networks, open **Settings -> Cloud Backend API** in the app or rebuild with `--dart-define=API_BASE_URL=https://your-domain.com`.

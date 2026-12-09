@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/transfer_models.dart';
+import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
 
 class CloudApiException implements Exception {
@@ -23,12 +23,51 @@ class CloudApiException implements Exception {
   String toString() => 'CloudApiException($statusCode, $code): $message';
 }
 
+class TransferPausedException implements Exception {
+  @override
+  String toString() => 'Transfer paused by user.';
+}
+
 class TransferCancelToken {
   bool _cancelled = false;
+  bool _paused = false;
   bool get isCancelled => _cancelled;
+  bool get isPaused => _paused;
   void cancel() {
     _cancelled = true;
   }
+
+  void pause() {
+    _paused = true;
+  }
+}
+
+class ResumeFileState {
+  ResumeFileState({
+    required this.fileId,
+    required this.originalName,
+    required this.relativePath,
+    required this.sizeBytes,
+    required this.strategy,
+    required this.uploadStatus,
+    required this.completedParts,
+    required this.remainingParts,
+    this.uploadId,
+    this.partSizeBytes,
+    this.singleUploadUrl,
+  });
+
+  final String fileId;
+  final String originalName;
+  final String? relativePath;
+  final int sizeBytes;
+  final String strategy;
+  final String uploadStatus;
+  final String? uploadId;
+  final int? partSizeBytes;
+  final List<({int partNumber, String etag})> completedParts;
+  final List<({int partNumber, String uploadUrl})> remainingParts;
+  final String? singleUploadUrl;
 }
 
 class RegisteredUploadInstruction {
@@ -37,6 +76,7 @@ class RegisteredUploadInstruction {
     required this.originalName,
     required this.sizeBytes,
     required this.strategy,
+    this.relativePath,
     this.uploadUrl,
     this.uploadId,
     this.partSizeBytes,
@@ -45,6 +85,7 @@ class RegisteredUploadInstruction {
 
   final String fileId;
   final String originalName;
+  final String? relativePath;
   final int sizeBytes;
   final String strategy;
   final String? uploadUrl;
@@ -62,10 +103,12 @@ class DownloadFileInstruction {
     required this.sha256,
     required this.isRisky,
     required this.downloadUrl,
+    this.relativePath,
   });
 
   final String fileId;
   final String originalName;
+  final String? relativePath;
   final int sizeBytes;
   final String mimeType;
   final String? sha256;
@@ -138,6 +181,217 @@ class CloudApiClient {
     }
   }
 
+  Future<({String email, int expiresInSeconds, String delivery, String? devOtp})>
+      requestEmailOtp({
+    required String email,
+    String? displayName,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/auth/otp/request'),
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'email': email.trim().toLowerCase(),
+        if (displayName != null && displayName.trim().isNotEmpty)
+          'display_name': displayName.trim(),
+      }),
+    );
+    final data = _decodeJsonOrThrow(resp);
+    return (
+      email: data['email'] as String,
+      expiresInSeconds: data['expires_in_seconds'] as int? ?? 600,
+      delivery: data['delivery'] as String? ?? 'smtp',
+      devOtp: data['dev_otp'] as String?,
+    );
+  }
+
+  Future<AuthUserSession> verifyEmailOtp({
+    required String email,
+    required String otp,
+    String? displayName,
+    String? deviceId,
+    String? deviceToken,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/auth/otp/verify'),
+      headers: {
+        'Content-Type': 'application/json',
+        if (deviceId != null && deviceId.isNotEmpty) 'X-Device-ID': deviceId,
+        if (deviceToken != null && deviceToken.isNotEmpty)
+          'X-Device-Token': deviceToken,
+      },
+      body: jsonEncode({
+        'email': email.trim().toLowerCase(),
+        'otp': otp.trim(),
+        if (displayName != null && displayName.trim().isNotEmpty)
+          'display_name': displayName.trim(),
+      }),
+    );
+    final data = _decodeJsonOrThrow(resp);
+    final user = data['user'] as Map<String, dynamic>;
+    return AuthUserSession(
+      userId: user['user_id'] as String,
+      email: user['email'] as String,
+      displayName: user['display_name'] as String,
+      accessToken: data['access_token'] as String,
+      expiresAt: DateTime.parse(data['expires_at'] as String),
+    );
+  }
+
+  Future<({String deviceId, String deviceToken})> registerDevice({
+    required String deviceName,
+    required String platform,
+    String? tlsFingerprint,
+    String? appVersion,
+    String? userToken,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/devices'),
+      headers: {
+        'Content-Type': 'application/json',
+        if (userToken != null && userToken.isNotEmpty)
+          'Authorization': 'Bearer $userToken',
+      },
+      body: jsonEncode({
+        'device_name': deviceName,
+        'platform': platform,
+        if (tlsFingerprint != null && tlsFingerprint.isNotEmpty)
+          'tls_fingerprint': tlsFingerprint,
+        if (appVersion != null && appVersion.isNotEmpty)
+          'app_version': appVersion,
+      }),
+    );
+    final data = _decodeJsonOrThrow(resp);
+    return (
+      deviceId: data['device_id'] as String,
+      deviceToken: data['device_token'] as String,
+    );
+  }
+
+  Future<void> updateDeviceMetadata({
+    required String deviceId,
+    required String deviceToken,
+    String? deviceName,
+    String? tlsFingerprint,
+    String? appVersion,
+  }) async {
+    final resp = await _client.patch(
+      _uri('/api/v1/devices/me'),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-ID': deviceId,
+        'Authorization': 'Bearer $deviceToken',
+      },
+      body: jsonEncode({
+        if (deviceName != null && deviceName.isNotEmpty)
+          'device_name': deviceName,
+        if (tlsFingerprint != null && tlsFingerprint.isNotEmpty)
+          'tls_fingerprint': tlsFingerprint,
+        if (appVersion != null && appVersion.isNotEmpty)
+          'app_version': appVersion,
+      }),
+    );
+    _decodeJsonOrThrow(resp);
+  }
+
+  Future<void> sendDeviceHeartbeat({
+    required String deviceId,
+    required String deviceToken,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/devices/heartbeat'),
+      headers: {
+        'X-Device-ID': deviceId,
+        'Authorization': 'Bearer $deviceToken',
+      },
+    );
+    _decodeJsonOrThrow(resp);
+  }
+
+  Future<({String pairingId, String pairingCode, DateTime expiresAt})>
+      requestPairing({
+    required String deviceId,
+    required String deviceToken,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/pairings/request'),
+      headers: {
+        'X-Device-ID': deviceId,
+        'Authorization': 'Bearer $deviceToken',
+      },
+    );
+    final data = _decodeJsonOrThrow(resp);
+    return (
+      pairingId: data['pairing_id'] as String,
+      pairingCode: data['pairing_code'] as String,
+      expiresAt: DateTime.parse(data['expires_at'] as String),
+    );
+  }
+
+  Future<DevicePairingInfo> confirmPairing({
+    required String deviceId,
+    required String deviceToken,
+    required String pairingCode,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/pairings/confirm'),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Device-ID': deviceId,
+        'Authorization': 'Bearer $deviceToken',
+      },
+      body: jsonEncode({'pairing_code': pairingCode.trim()}),
+    );
+    return _pairingFromJson(_decodeJsonOrThrow(resp));
+  }
+
+  Future<List<DevicePairingInfo>> listPairings({
+    required String deviceId,
+    required String deviceToken,
+  }) async {
+    final resp = await _client.get(
+      _uri('/api/v1/pairings'),
+      headers: {
+        'X-Device-ID': deviceId,
+        'Authorization': 'Bearer $deviceToken',
+      },
+    );
+    final data = _decodeJsonOrThrow(resp);
+    final list = data['pairings'] as List<dynamic>? ?? const [];
+    return list
+        .map((item) => _pairingFromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> revokePairing({
+    required String deviceId,
+    required String deviceToken,
+    required String pairingId,
+  }) async {
+    final resp = await _client.delete(
+      _uri('/api/v1/pairings/$pairingId'),
+      headers: {
+        'X-Device-ID': deviceId,
+        'Authorization': 'Bearer $deviceToken',
+      },
+    );
+    _decodeJsonOrThrow(resp);
+  }
+
+  DevicePairingInfo _pairingFromJson(Map<String, dynamic> data) {
+    return DevicePairingInfo(
+      pairingId: data['pairing_id'] as String,
+      peerDeviceId: data['peer_device_id'] as String,
+      deviceName: data['device_name'] as String,
+      platform: data['platform'] as String,
+      tlsFingerprint: data['tls_fingerprint'] as String?,
+      isOnline: data['is_online'] as bool? ?? false,
+      pairedAt: data['paired_at'] != null
+          ? DateTime.parse(data['paired_at'] as String)
+          : null,
+      lastSeenAt: DateTime.parse(data['last_seen_at'] as String),
+    );
+  }
+
   Future<TransferSession> createTransfer({
     required String senderLabel,
     TransferMode mode = TransferMode.cloud,
@@ -147,13 +401,23 @@ class CloudApiClient {
     String? password,
     String? senderEmail,
     String? recipientEmail,
+    String? userToken,
+    String? deviceId,
+    String? deviceToken,
   }) async {
     final trimmedPassword = password?.trim();
     final normalizedSenderEmail = senderEmail?.trim().toLowerCase();
     final normalizedRecipientEmail = recipientEmail?.trim().toLowerCase();
     final resp = await _client.post(
       _uri('/api/v1/transfers'),
-      headers: const {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        if (userToken != null && userToken.isNotEmpty)
+          'Authorization': 'Bearer $userToken',
+        if (deviceId != null && deviceId.isNotEmpty) 'X-Device-ID': deviceId,
+        if (deviceToken != null && deviceToken.isNotEmpty)
+          'X-Device-Token': deviceToken,
+      },
       body: jsonEncode({
         'sender_label': senderLabel,
         'mode': mode == TransferMode.hybrid ? 'hybrid' : 'cloud',
@@ -195,10 +459,17 @@ class CloudApiClient {
     );
   }
 
-  Future<List<EmailInboxTransfer>> fetchEmailInbox(String email) async {
+  Future<List<EmailInboxTransfer>> fetchEmailInbox(
+    String email, {
+    String? userToken,
+  }) async {
     final encoded = Uri.encodeQueryComponent(email.trim().toLowerCase());
     final resp = await _client.get(
       _uri('/api/v1/transfers/inbox?email=$encoded'),
+      headers: {
+        if (userToken != null && userToken.isNotEmpty)
+          'Authorization': 'Bearer $userToken',
+      },
     );
     final data = _decodeJsonOrThrow(resp);
     final list = data['transfers'] as List<dynamic>? ?? const [];
@@ -222,6 +493,7 @@ class CloudApiClient {
           return TransferFileItem(
             id: f['file_id'] as String,
             name: sanitizeFileName(f['original_name'] as String),
+            relativePath: sanitizeRelativePath(f['relative_path'] as String?),
             sizeBytes: f['size_bytes'] as int,
             mimeType: f['mime_type'] as String? ?? 'application/octet-stream',
             isRisky: f['is_risky'] as bool? ?? false,
@@ -262,6 +534,7 @@ class CloudApiClient {
           for (final file in files)
             {
               'filename': file.name,
+              if (file.relativePath != null) 'relative_path': file.relativePath,
               'size_bytes': file.sizeBytes,
               'mime_type': file.mimeType,
               if (file.sha256 != null) 'sha256': file.sha256,
@@ -277,6 +550,7 @@ class CloudApiClient {
       return RegisteredUploadInstruction(
         fileId: item['file_id'] as String,
         originalName: item['original_name'] as String,
+        relativePath: item['relative_path'] as String?,
         sizeBytes: item['size_bytes'] as int,
         strategy: item['strategy'] as String,
         uploadUrl: item['upload_url'] as String?,
@@ -303,6 +577,9 @@ class CloudApiClient {
     required String filePath,
     required String contentType,
     required void Function(int bytesSent) onProgress,
+    void Function(int partNumber, String etag, int sizeBytes)? onPartUploaded,
+    Set<int> skipPartNumbers = const {},
+    int initialSentBytes = 0,
     TransferCancelToken? cancelToken,
   }) async {
     final file = File(filePath);
@@ -317,6 +594,10 @@ class CloudApiClient {
         (chunk) {
           if (cancelToken?.isCancelled ?? false) {
             req.sink.addError(StateError('Upload cancelled by user.'));
+            return;
+          }
+          if (cancelToken?.isPaused ?? false) {
+            req.sink.addError(TransferPausedException());
             return;
           }
           req.sink.add(chunk);
@@ -349,11 +630,20 @@ class CloudApiClient {
     // Multipart resumable part-by-part upload
     final partSize = instruction.partSizeBytes ?? (8 * 1024 * 1024);
     final completedParts = <({int partNumber, String etag})>[];
-    var totalSent = 0;
+    var totalSent = initialSentBytes;
+    if (totalSent > 0) {
+      onProgress(totalSent.clamp(0, instruction.sizeBytes));
+    }
 
     for (final part in instruction.parts) {
+      if (skipPartNumbers.contains(part.partNumber)) {
+        continue;
+      }
       if (cancelToken?.isCancelled ?? false) {
         throw StateError('Upload cancelled by user.');
+      }
+      if (cancelToken?.isPaused ?? false) {
+        throw TransferPausedException();
       }
       final start = (part.partNumber - 1) * partSize;
       final end = (start + partSize).clamp(0, instruction.sizeBytes);
@@ -364,11 +654,18 @@ class CloudApiClient {
         if (cancelToken?.isCancelled ?? false) {
           throw StateError('Upload cancelled by user.');
         }
+        if (cancelToken?.isPaused ?? false) {
+          throw TransferPausedException();
+        }
         final req = http.StreamedRequest('PUT', Uri.parse(part.uploadUrl));
         req.contentLength = partLength;
         var partSent = 0;
         final sub = file.openRead(start, end).listen(
           (chunk) {
+            if (cancelToken?.isPaused ?? false) {
+              req.sink.addError(TransferPausedException());
+              return;
+            }
             req.sink.add(chunk);
             partSent += chunk.length;
             onProgress(totalSent + partSent);
@@ -401,8 +698,124 @@ class CloudApiClient {
 
       totalSent += partLength;
       completedParts.add((partNumber: part.partNumber, etag: etag!));
+      onPartUploaded?.call(part.partNumber, etag, partLength);
     }
     return completedParts;
+  }
+
+  Future<void> recordUploadedPart({
+    required String transferId,
+    required String fileId,
+    required String senderToken,
+    required int partNumber,
+    required String etag,
+    required int sizeBytes,
+  }) async {
+    final resp = await _client.post(
+      _uri('/api/v1/transfers/$transferId/files/$fileId/parts'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $senderToken',
+      },
+      body: jsonEncode({
+        'part_number': partNumber,
+        'etag': etag,
+        'size_bytes': sizeBytes,
+      }),
+    );
+    _decodeJsonOrThrow(resp);
+  }
+
+  Future<List<ResumeFileState>> fetchResumeState({
+    required String transferId,
+    required String senderToken,
+  }) async {
+    final resp = await _client.get(
+      _uri('/api/v1/transfers/$transferId/resume-state'),
+      headers: {'Authorization': 'Bearer $senderToken'},
+    );
+    final data = _decodeJsonOrThrow(resp);
+    final list = data['files'] as List<dynamic>? ?? const [];
+    return list.map((raw) {
+      final f = raw as Map<String, dynamic>;
+      final completed = (f['completed_parts'] as List<dynamic>? ?? const [])
+          .map((p) {
+        final pm = p as Map<String, dynamic>;
+        return (
+          partNumber: pm['part_number'] as int,
+          etag: pm['etag'] as String,
+        );
+      }).toList();
+      final remaining = (f['remaining_parts'] as List<dynamic>? ?? const [])
+          .map((p) {
+        final pm = p as Map<String, dynamic>;
+        return (
+          partNumber: pm['part_number'] as int,
+          uploadUrl: pm['upload_url'] as String,
+        );
+      }).toList();
+      return ResumeFileState(
+        fileId: f['file_id'] as String,
+        originalName: f['original_name'] as String,
+        relativePath: f['relative_path'] as String?,
+        sizeBytes: f['size_bytes'] as int,
+        strategy: f['strategy'] as String,
+        uploadStatus: f['upload_status'] as String,
+        uploadId: f['upload_id'] as String?,
+        partSizeBytes: f['part_size_bytes'] as int?,
+        completedParts: completed,
+        remainingParts: remaining,
+        singleUploadUrl: f['single_upload_url'] as String?,
+      );
+    }).toList();
+  }
+
+  Future<List<TransferSession>> fetchTransferHistory({
+    String? userToken,
+    String? deviceId,
+    String? deviceToken,
+  }) async {
+    final resp = await _client.get(
+      _uri('/api/v1/transfers/history'),
+      headers: {
+        if (userToken != null && userToken.isNotEmpty)
+          'Authorization': 'Bearer $userToken',
+        if (deviceId != null && deviceId.isNotEmpty) 'X-Device-ID': deviceId,
+        if (deviceToken != null && deviceToken.isNotEmpty)
+          'X-Device-Token': deviceToken,
+      },
+    );
+    final data = _decodeJsonOrThrow(resp);
+    final list = data['transfers'] as List<dynamic>? ?? const [];
+    return list.map((raw) {
+      final item = raw as Map<String, dynamic>;
+      final count = item['file_count'] as int? ?? 0;
+      final totalBytes = item['total_bytes'] as int? ?? 0;
+      return TransferSession(
+        id: item['transfer_id'] as String,
+        direction: item['direction'] == 'received'
+            ? TransferDirection.receive
+            : TransferDirection.send,
+        mode: item['mode'] == 'hybrid' ? TransferMode.hybrid : TransferMode.cloud,
+        peerName: item['sender_label'] as String? ?? 'Device',
+        senderEmail: item['sender_email'] as String?,
+        recipientEmail: item['recipient_email'] as String?,
+        files: [
+          if (count > 0)
+            TransferFileItem(
+              id: '${item['transfer_id']}_summary',
+              name: '$count file(s)',
+              sizeBytes: totalBytes,
+            ),
+        ],
+        fileCount: count,
+        status: _parseStatus(item['status'] as String? ?? 'ready'),
+        createdAt: DateTime.parse(item['created_at'] as String),
+        expiresAt: DateTime.parse(item['expires_at'] as String),
+        downloadCount: item['download_count'] as int? ?? 0,
+        maxDownloads: item['max_downloads'] as int? ?? 5,
+      );
+    }).toList();
   }
 
   Future<TransferSession> completeTransfer({
@@ -516,6 +929,7 @@ class CloudApiClient {
       return DownloadFileInstruction(
         fileId: item['file_id'] as String,
         originalName: sanitizeFileName(item['original_name'] as String),
+        relativePath: sanitizeRelativePath(item['relative_path'] as String?),
         sizeBytes: item['size_bytes'] as int,
         mimeType: item['mime_type'] as String,
         sha256: item['sha256'] as String?,
@@ -525,8 +939,8 @@ class CloudApiClient {
     }).toList();
   }
 
-  /// Streams a presigned download directly to a temporary `.part` file, verifies SHA-256,
-  /// and atomically renames to [destinationPath] only if integrity passes.
+  /// Streams a presigned download directly to a temporary `.part` file with Range resume,
+  /// verifies SHA-256 across the full file, and atomically moves to [destinationPath].
   Future<String> downloadAndVerifyFile({
     required String downloadUrl,
     required String destinationPath,
@@ -537,7 +951,11 @@ class CloudApiClient {
     final tempFile = File('$destinationPath.part');
     await tempFile.parent.create(recursive: true);
 
+    final existingBytes = await tempFile.exists() ? await tempFile.length() : 0;
     final request = http.Request('GET', Uri.parse(downloadUrl));
+    if (existingBytes > 0) {
+      request.headers['Range'] = 'bytes=$existingBytes-';
+    }
     final response = await _client.send(request);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw CloudApiException(
@@ -547,35 +965,45 @@ class CloudApiClient {
       );
     }
 
-    final sink = tempFile.openWrite();
-    final digestOutput = _HashSink();
-    final hashInput = sha256.startChunkedConversion(digestOutput);
-    var received = 0;
+    final isPartial = response.statusCode == 206 && existingBytes > 0;
+    var received = isPartial ? existingBytes : 0;
+    if (isPartial) {
+      onProgress(received);
+    }
+
+    final sink = tempFile.openWrite(
+      mode: isPartial ? FileMode.append : FileMode.write,
+    );
 
     try {
       await for (final chunk in response.stream) {
         if (cancelToken?.isCancelled ?? false) {
           throw StateError('Download cancelled by user.');
         }
+        if (cancelToken?.isPaused ?? false) {
+          throw TransferPausedException();
+        }
         sink.add(chunk);
-        hashInput.add(chunk);
         received += chunk.length;
         onProgress(received);
       }
       await sink.flush();
       await sink.close();
-      hashInput.close();
+    } on TransferPausedException {
+      await sink.close();
+      rethrow;
     } catch (e) {
       await sink.close();
-      if (await tempFile.exists()) {
-        await tempFile.delete();
+      if (cancelToken?.isCancelled ?? false) {
+        if (await tempFile.exists()) {
+          await tempFile.delete();
+        }
       }
       rethrow;
     }
 
-    final actualSha = digestOutput.digest?.toString();
+    final actualSha = await computeFileSha256(tempFile.path);
     if (expectedSha256 != null &&
-        actualSha != null &&
         actualSha.toLowerCase() != expectedSha256.toLowerCase()) {
       if (await tempFile.exists()) {
         await tempFile.delete();
@@ -593,7 +1021,7 @@ class CloudApiClient {
       await targetFile.delete();
     }
     await tempFile.rename(destinationPath);
-    return actualSha ?? '';
+    return actualSha;
   }
 
   Future<void> revokeTransfer({
@@ -643,6 +1071,7 @@ class CloudApiClient {
       return TransferFileItem(
         id: f['file_id'] as String,
         name: sanitizeFileName(f['original_name'] as String),
+        relativePath: sanitizeRelativePath(f['relative_path'] as String?),
         sizeBytes: f['size_bytes'] as int,
         mimeType: f['mime_type'] as String? ?? 'application/octet-stream',
         sha256: f['sha256'] as String?,
@@ -680,8 +1109,14 @@ class CloudApiClient {
       case 'ready':
       case 'accepted':
         return TransferStatus.awaitingAcceptance;
+      case 'completed':
+        return TransferStatus.completed;
       case 'uploading':
+      case 'downloading':
+      case 'transferring':
         return TransferStatus.transferring;
+      case 'paused':
+        return TransferStatus.paused;
       case 'rejected':
         return TransferStatus.rejected;
       case 'revoked':
@@ -692,16 +1127,4 @@ class CloudApiClient {
         return TransferStatus.draft;
     }
   }
-}
-
-class _HashSink implements Sink<Digest> {
-  Digest? digest;
-
-  @override
-  void add(Digest data) {
-    digest = data;
-  }
-
-  @override
-  void close() {}
 }

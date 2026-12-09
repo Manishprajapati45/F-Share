@@ -20,7 +20,14 @@ class LanTransferException implements Exception {
 class LocalLanClient {
   LocalLanClient({required this.localDeviceId});
 
-  final String localDeviceId;
+  String localDeviceId;
+
+  void updateLocalDeviceId(String id) {
+    final cleaned = id.trim();
+    if (cleaned.isNotEmpty) {
+      localDeviceId = cleaned;
+    }
+  }
 
   HttpClient _createPinnedClient(DiscoveredPeer peer) {
     final client = HttpClient();
@@ -100,33 +107,32 @@ class LocalLanClient {
     );
   }
 
-  Future<void> sendFilesToPeer({
+  Future<({String sessionId, String lanToken, String resolvedAddress})>
+      _prepareOrReuseSession({
     required DiscoveredPeer peer,
     required String senderName,
-    required List<TransferFileItem> files,
+    required List<TransferFileItem> hashedFiles,
     required void Function(TransferStatus status) onStatusChanged,
-    required void Function(int fileIndex, int bytesSent) onFileProgress,
     TransferCancelToken? cancelToken,
     Duration decisionPollInterval = const Duration(milliseconds: 350),
     Duration approvalTimeout = const Duration(minutes: 2),
+    String? existingSessionId,
+    String? existingLanToken,
   }) async {
     final verified = await _verifyWithFallback(peer);
     final targetAddress = verified.resolvedAddress;
-
-    // 1. Stream-compute SHA-256 hashes locally before sending
-    final hashedFiles = <TransferFileItem>[];
-    for (final file in files) {
-      if (file.localPath == null) {
-        throw LanTransferException('missing_path', 'File ${file.name} has no local path.');
-      }
-      final sha = file.sha256 ?? await computeFileSha256(file.localPath!);
-      hashedFiles.add(file.copyWith(sha256: sha));
+    if (existingSessionId != null && existingLanToken != null) {
+      return (
+        sessionId: existingSessionId,
+        lanToken: existingLanToken,
+        resolvedAddress: targetAddress,
+      );
     }
 
     final client = _createPinnedClient(peer);
     try {
-      // 2. Prepare session on peer
-      final sessionId = 'lan_${DateTime.now().microsecondsSinceEpoch}';
+      final sessionId =
+          existingSessionId ?? 'lan_${DateTime.now().microsecondsSinceEpoch}';
       final prepReq = await client.postUrl(
         _lanUri(targetAddress, peer.port, '/lan/v1/prepare'),
       );
@@ -140,6 +146,7 @@ class LocalLanClient {
             {
               'id': f.id,
               'name': f.name,
+              if (f.relativePath != null) 'relative_path': f.relativePath,
               'size_bytes': f.sizeBytes,
               'mime_type': f.mimeType,
               'sha256': f.sha256,
@@ -157,12 +164,14 @@ class LocalLanClient {
 
       onStatusChanged(TransferStatus.awaitingAcceptance);
 
-      // 3. Poll for explicit recipient Accept / Reject
       final deadline = DateTime.now().add(approvalTimeout);
       String? lanToken;
       while (DateTime.now().isBefore(deadline)) {
         if (cancelToken?.isCancelled ?? false) {
           throw LanTransferException('cancelled', 'Transfer cancelled by sender.');
+        }
+        if (cancelToken?.isPaused ?? false) {
+          throw LanTransferException('paused', 'Transfer paused by sender.');
         }
         final decReq = await client.getUrl(
           _lanUri(
@@ -195,27 +204,132 @@ class LocalLanClient {
           'Timed out waiting for ${peer.displayName} to accept.',
         );
       }
+      return (
+        sessionId: sessionId,
+        lanToken: lanToken,
+        resolvedAddress: targetAddress,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
 
-      onStatusChanged(TransferStatus.transferring);
+  Future<({int bytesReceived, bool completed})> _fetchRemoteFileOffset({
+    required HttpClient client,
+    required String host,
+    required int port,
+    required String sessionId,
+    required String lanToken,
+    required String fileId,
+  }) async {
+    try {
+      final req = await client.getUrl(
+        _lanUri(
+          host,
+          port,
+          '/lan/v1/sessions/$sessionId/status',
+          queryParameters: {'file_id': fileId},
+        ),
+      );
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $lanToken');
+      final resp = await req.close();
+      final body = jsonDecode(await utf8.decoder.bind(resp).join())
+          as Map<String, dynamic>;
+      if (resp.statusCode == HttpStatus.ok) {
+        return (
+          bytesReceived: (body['bytes_received'] as num?)?.toInt() ?? 0,
+          completed: body['completed'] as bool? ?? false,
+        );
+      }
+    } catch (_) {}
+    return (bytesReceived: 0, completed: false);
+  }
 
-      // 4. Stream each file directly over encrypted LAN HTTPS
+  Future<void> sendFilesToPeer({
+    required DiscoveredPeer peer,
+    required String senderName,
+    required List<TransferFileItem> files,
+    required void Function(TransferStatus status) onStatusChanged,
+    required void Function(int fileIndex, int bytesSent) onFileProgress,
+    TransferCancelToken? cancelToken,
+    Duration decisionPollInterval = const Duration(milliseconds: 350),
+    Duration approvalTimeout = const Duration(minutes: 2),
+    String? resumeSessionId,
+    String? resumeLanToken,
+    void Function(String sessionId, String lanToken)? onSessionAuthorized,
+  }) async {
+    // 1. Stream-compute SHA-256 hashes locally before sending
+    final hashedFiles = <TransferFileItem>[];
+    for (final file in files) {
+      if (file.localPath == null) {
+        throw LanTransferException('missing_path', 'File ${file.name} has no local path.');
+      }
+      final sha = file.sha256 ?? await computeFileSha256(file.localPath!);
+      hashedFiles.add(file.copyWith(sha256: sha));
+    }
+
+    final prepared = await _prepareOrReuseSession(
+      peer: peer,
+      senderName: senderName,
+      hashedFiles: hashedFiles,
+      onStatusChanged: onStatusChanged,
+      cancelToken: cancelToken,
+      decisionPollInterval: decisionPollInterval,
+      approvalTimeout: approvalTimeout,
+      existingSessionId: resumeSessionId,
+      existingLanToken: resumeLanToken,
+    );
+    onSessionAuthorized?.call(prepared.sessionId, prepared.lanToken);
+    onStatusChanged(TransferStatus.transferring);
+
+    final client = _createPinnedClient(peer);
+    try {
+      // Stream each file directly over encrypted LAN HTTPS with offset resume
       for (var i = 0; i < hashedFiles.length; i++) {
         final f = hashedFiles[i];
+        final remote = await _fetchRemoteFileOffset(
+          client: client,
+          host: prepared.resolvedAddress,
+          port: peer.port,
+          sessionId: prepared.sessionId,
+          lanToken: prepared.lanToken,
+          fileId: f.id,
+        );
+        if (remote.completed) {
+          onFileProgress(i, f.sizeBytes);
+          continue;
+        }
+        final offset = remote.bytesReceived.clamp(0, f.sizeBytes);
+        onFileProgress(i, offset);
+
         final uploadReq = await client.postUrl(
           _lanUri(
-            targetAddress,
+            prepared.resolvedAddress,
             peer.port,
-            '/lan/v1/sessions/$sessionId/upload',
+            '/lan/v1/sessions/${prepared.sessionId}/upload',
             queryParameters: {'file_id': f.id},
           ),
         );
-        uploadReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $lanToken');
-        uploadReq.contentLength = f.sizeBytes;
+        uploadReq.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${prepared.lanToken}',
+        );
+        if (offset > 0) {
+          uploadReq.headers.set('x-file-offset', '$offset');
+        }
+        uploadReq.contentLength = f.sizeBytes - offset;
 
-        var sent = 0;
-        await for (final chunk in File(f.localPath!).openRead()) {
+        var sent = offset;
+        await for (final chunk in File(f.localPath!).openRead(offset)) {
           if (cancelToken?.isCancelled ?? false) {
+            uploadReq.abort();
+            unawaited(uploadReq.done.then<void>((_) {}, onError: (_) {}));
             throw LanTransferException('cancelled', 'Transfer cancelled by sender.');
+          }
+          if (cancelToken?.isPaused ?? false) {
+            uploadReq.abort();
+            unawaited(uploadReq.done.then<void>((_) {}, onError: (_) {}));
+            throw LanTransferException('paused', 'Transfer paused by sender.');
           }
           uploadReq.add(chunk);
           sent += chunk.length;

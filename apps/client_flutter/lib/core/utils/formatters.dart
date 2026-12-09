@@ -72,6 +72,26 @@ String sanitizeFileName(String rawName) {
   return cleaned;
 }
 
+/// Validates and normalizes a safe POSIX relative path (never traversal or absolute).
+String? sanitizeRelativePath(String? rawPath) {
+  if (rawPath == null) return null;
+  final normalized = rawPath
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '')
+      .trim();
+  if (normalized.isEmpty) return null;
+  if (normalized.startsWith('/') || RegExp(r'^[A-Za-z]:').hasMatch(normalized)) {
+    return null;
+  }
+  final segments =
+      normalized.split('/').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+  if (segments.isEmpty) return null;
+  if (segments.any((seg) => seg == '.' || seg == '..')) {
+    return null;
+  }
+  return segments.join('/');
+}
+
 String formatRelativeTime(DateTime timestamp) {
   final diff = DateTime.now().difference(timestamp);
   if (diff.inSeconds < 60) return 'Just now';

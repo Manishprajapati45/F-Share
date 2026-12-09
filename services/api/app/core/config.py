@@ -48,13 +48,25 @@ class Settings(BaseSettings):
     create_transfer_rate_limit: int = 30
     resolve_code_rate_limit: int = 10
     inbox_lookup_rate_limit: int = 60
+    otp_request_rate_limit: int = 5
+    otp_ttl_seconds: int = 600
+    otp_max_attempts: int = 5
+    session_token_ttl_hours: int = 168
+    pairing_ttl_minutes: int = 10
+    presence_ttl_seconds: int = 60
     cleanup_interval_seconds: int = 300
     presigned_url_ttl_seconds: int = 900
     multipart_threshold_bytes: int = 16 * 1024 * 1024  # 16 MiB
     multipart_chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB
 
-    # Database & Storage URLs (used starting Phases 4 and 5)
+    # Database, Redis & Storage URLs
     database_url: str = "postgresql+psycopg://localhost:5432/fileshare"
+    redis_url: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str = "noreply@fshare.local"
     s3_endpoint_url: str = "http://localhost:9000"
     s3_public_endpoint_url: str | None = None
     s3_region: str = "us-east-1"

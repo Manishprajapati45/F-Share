@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allow self-hosted local HTTP servers (e.g. Docker on LAN Wi-Fi) alongside HTTPS -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!-- Production release builds require HTTPS for public internet servers. -->
+    <!-- Direct LAN transfers use self-signed ECDSA TLS with SHA-256 fingerprint pinning in client code. -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Explicit local loopback exceptions for emulator / local reverse-tunnel testing. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
 </network-security-config>

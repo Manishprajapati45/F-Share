@@ -64,6 +64,22 @@ class FakeObjectStorage:
             parts=parts,
         )
 
+    def sign_multipart_parts(
+        self,
+        *,
+        object_key: str,
+        upload_id: str,
+        part_numbers: list[int],
+        expires_in_seconds: int,
+    ) -> list[PresignedPartInstruction]:
+        return [
+            PresignedPartInstruction(
+                part_number=p,
+                url=f"https://fake-s3.local/part/{object_key}?uploadId={upload_id}&part={p}&exp={expires_in_seconds}",
+            )
+            for p in part_numbers
+        ]
+
     def complete_multipart_upload(
         self,
         *,

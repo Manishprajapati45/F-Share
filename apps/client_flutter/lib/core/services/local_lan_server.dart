@@ -3,19 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
-
 import '../models/transfer_models.dart';
+import '../utils/file_hasher.dart';
 import '../utils/formatters.dart';
 import 'lan_tls_identity.dart';
-
-class _HashSink implements Sink<Digest> {
-  Digest? digest;
-  @override
-  void add(Digest data) => digest = data;
-  @override
-  void close() {}
-}
 
 class IncomingLanSession {
   IncomingLanSession({
@@ -51,13 +42,23 @@ class LocalLanServer {
     required this.platformName,
     required this.tlsIdentity,
     required this.saveDirectoryProvider,
+    this.onFileCompletedPersist,
   });
 
   final String deviceId;
-  final String deviceName;
+  String deviceName;
   final String platformName;
   final LanTlsIdentity tlsIdentity;
   final Future<String> Function() saveDirectoryProvider;
+  final Future<String?> Function(
+    String stagedPath,
+    String fileName,
+    String? relativePath,
+    String mimeType,
+  )? onFileCompletedPersist;
+
+  static const int _maxPendingSessions = 20;
+  static const int _maxPrepareBodyBytes = 256 * 1024;
 
   HttpServer? _server;
   final Map<String, IncomingLanSession> _sessions = {};
@@ -175,6 +176,14 @@ class LocalLanServer {
         return;
       }
 
+      final statusMatch =
+          RegExp(r'^/lan/v1/sessions/([^/]+)/status$').firstMatch(path);
+      if (request.method == 'GET' && statusMatch != null) {
+        final sessionId = statusMatch.group(1)!;
+        await _handleFileStatus(request, sessionId);
+        return;
+      }
+
       final uploadMatch =
           RegExp(r'^/lan/v1/sessions/([^/]+)/upload$').firstMatch(path);
       if (request.method == 'POST' && uploadMatch != null) {
@@ -197,7 +206,28 @@ class LocalLanServer {
   }
 
   Future<void> _handlePrepare(HttpRequest request) async {
-    final bodyText = await utf8.decoder.bind(request).join();
+    if (_sessions.values
+            .where((s) => s.status == TransferStatus.awaitingAcceptance)
+            .length >=
+        _maxPendingSessions) {
+      await _sendJson(request.response, HttpStatus.tooManyRequests, {
+        'error': 'too_many_pending_sessions',
+      });
+      return;
+    }
+
+    final chunks = <int>[];
+    await for (final chunk in request) {
+      chunks.addAll(chunk);
+      if (chunks.length > _maxPrepareBodyBytes) {
+        request.response.persistentConnection = false;
+        await _sendJson(request.response, HttpStatus.requestEntityTooLarge, {
+          'error': 'prepare_payload_too_large',
+        });
+        return;
+      }
+    }
+    final bodyText = utf8.decode(chunks);
     final json = jsonDecode(bodyText) as Map<String, dynamic>;
     final sessionId = json['session_id'] as String? ?? _generateRandomToken();
     final senderId = json['sender_id'] as String? ?? 'unknown';
@@ -214,12 +244,22 @@ class LocalLanServer {
     final files = <TransferFileItem>[];
     for (final item in rawFiles) {
       final m = item as Map<String, dynamic>;
+      final rawId = (m['id'] ?? m['file_id'])?.toString().trim();
+      final rawSize = m['size_bytes'];
+      if (rawId == null || rawId.isEmpty || rawSize is! int || rawSize < 0) {
+        await _sendJson(request.response, HttpStatus.badRequest, {
+          'error': 'invalid_file_entry',
+        });
+        return;
+      }
       final safeName = sanitizeFileName(m['name'] as String? ?? 'file');
+      final safeRelPath = sanitizeRelativePath(m['relative_path'] as String?);
       files.add(
         TransferFileItem(
-          id: m['id'] as String,
+          id: rawId,
           name: safeName,
-          sizeBytes: m['size_bytes'] as int,
+          relativePath: safeRelPath,
+          sizeBytes: rawSize,
           mimeType: m['mime_type'] as String? ?? 'application/octet-stream',
           sha256: m['sha256'] as String?,
           isRisky: isRiskyFileName(safeName),
@@ -243,6 +283,70 @@ class LocalLanServer {
     });
   }
 
+  Future<String> _resolveDestinationPath(
+    String saveDir,
+    TransferFileItem fileMeta,
+  ) async {
+    final safeRel = sanitizeRelativePath(fileMeta.relativePath);
+    if (safeRel != null && safeRel.isNotEmpty) {
+      final nativeRel = safeRel.replaceAll('/', Platform.pathSeparator);
+      final full = '$saveDir${Platform.pathSeparator}$nativeRel';
+      await File(full).parent.create(recursive: true);
+      return full;
+    }
+    await Directory(saveDir).create(recursive: true);
+    return '$saveDir${Platform.pathSeparator}${fileMeta.name}';
+  }
+
+  Future<void> _handleFileStatus(HttpRequest request, String sessionId) async {
+    final session = _sessions[sessionId];
+    if (session == null) {
+      await _sendJson(request.response, HttpStatus.notFound, {
+        'error': 'session_not_found',
+      });
+      return;
+    }
+
+    final auth = request.headers.value(HttpHeaders.authorizationHeader) ?? '';
+    final expected = 'Bearer ${session.authToken}';
+    if (session.authToken == null || !_constantTimeEquals(auth, expected)) {
+      await _sendJson(request.response, HttpStatus.unauthorized, {
+        'error': 'unauthorized',
+      });
+      return;
+    }
+
+    final fileId = request.uri.queryParameters['file_id'];
+    final fileIdx = session.files.indexWhere((f) => f.id == fileId);
+    if (fileIdx == -1) {
+      await _sendJson(request.response, HttpStatus.badRequest, {
+        'error': 'unknown_file',
+      });
+      return;
+    }
+
+    final fileMeta = session.files[fileIdx];
+    final completed = session.completedFileIds.contains(fileMeta.id);
+    if (completed) {
+      await _sendJson(request.response, HttpStatus.ok, {
+        'file_id': fileMeta.id,
+        'bytes_received': fileMeta.sizeBytes,
+        'completed': true,
+      });
+      return;
+    }
+
+    final saveDir = session.saveDirectory ?? await saveDirectoryProvider();
+    final destPath = await _resolveDestinationPath(saveDir, fileMeta);
+    final partFile = File('$destPath.part');
+    final existingLen = await partFile.exists() ? await partFile.length() : 0;
+    await _sendJson(request.response, HttpStatus.ok, {
+      'file_id': fileMeta.id,
+      'bytes_received': existingLen.clamp(0, fileMeta.sizeBytes),
+      'completed': false,
+    });
+  }
+
   Future<void> _handleUpload(HttpRequest request, String sessionId) async {
     final session = _sessions[sessionId];
     if (session == null) {
@@ -261,11 +365,16 @@ class LocalLanServer {
       return;
     }
 
-    if (session.status != TransferStatus.transferring) {
+    if (session.status != TransferStatus.transferring &&
+        session.status != TransferStatus.paused) {
       await _sendJson(request.response, HttpStatus.forbidden, {
         'error': 'not_accepted',
       });
       return;
+    }
+    if (session.status == TransferStatus.paused) {
+      session.status = TransferStatus.transferring;
+      _notifySessions(session);
     }
 
     final fileId = request.uri.queryParameters['file_id'];
@@ -279,21 +388,24 @@ class LocalLanServer {
 
     final fileMeta = session.files[fileIdx];
     final saveDir = session.saveDirectory ?? await saveDirectoryProvider();
-    await Directory(saveDir).create(recursive: true);
-
-    final destPath = '$saveDir${Platform.pathSeparator}${fileMeta.name}';
+    final destPath = await _resolveDestinationPath(saveDir, fileMeta);
     final partFile = File('$destPath.part');
-    final sink = partFile.openWrite();
-    final digestOut = _HashSink();
-    final hashIn = sha256.startChunkedConversion(digestOut);
-    var received = 0;
-    var speedLastBytes = 0;
+
+    final requestedOffset =
+        int.tryParse(request.headers.value('x-file-offset') ?? '0') ?? 0;
+    final existingLen = await partFile.exists() ? await partFile.length() : 0;
+    final canAppend = requestedOffset > 0 && existingLen == requestedOffset;
+    var received = canAppend ? requestedOffset : 0;
+
+    final sink = partFile.openWrite(
+      mode: canAppend ? FileMode.append : FileMode.write,
+    );
+    var speedLastBytes = received;
     var speedLastTime = DateTime.now();
 
     try {
       await for (final chunk in request) {
         sink.add(chunk);
-        hashIn.add(chunk);
         received += chunk.length;
         session.files[fileIdx] =
             session.files[fileIdx].copyWith(bytesTransferred: received);
@@ -313,23 +425,25 @@ class LocalLanServer {
       }
       await sink.flush();
       await sink.close();
-      hashIn.close();
     } catch (e) {
+      await sink.flush();
       await sink.close();
-      if (await partFile.exists()) await partFile.delete();
-      session.status = TransferStatus.failed;
+      // Preserve .part file on network drops so sender can resume from offset
+      session.status = TransferStatus.paused;
       _notifySessions(session);
-      await _sendJson(request.response, HttpStatus.badRequest, {
-        'error': 'stream_interrupted',
-      });
+      try {
+        await _sendJson(request.response, HttpStatus.badRequest, {
+          'error': 'stream_interrupted',
+          'bytes_received': received,
+        });
+      } catch (_) {}
       return;
     }
 
-    final actualSha = digestOut.digest?.toString();
+    final actualSha = await computeFileSha256(partFile.path);
     final sizeMatches = received == fileMeta.sizeBytes;
     final hashMatches = fileMeta.sha256 == null ||
-        (actualSha != null &&
-            actualSha.toLowerCase() == fileMeta.sha256!.toLowerCase());
+        actualSha.toLowerCase() == fileMeta.sha256!.toLowerCase();
 
     if (!sizeMatches || !hashMatches) {
       if (await partFile.exists()) await partFile.delete();
@@ -341,13 +455,33 @@ class LocalLanServer {
       return;
     }
 
-    final targetFile = File(destPath);
-    if (await targetFile.exists()) await targetFile.delete();
-    await partFile.rename(destPath);
+    String finalSavedPath = destPath;
+    if (onFileCompletedPersist != null) {
+      final exported = await onFileCompletedPersist!(
+        partFile.path,
+        fileMeta.name,
+        fileMeta.relativePath,
+        fileMeta.mimeType,
+      );
+      if (exported != null && exported.isNotEmpty) {
+        finalSavedPath = exported;
+        if (await partFile.exists()) {
+          await partFile.delete();
+        }
+      } else {
+        final targetFile = File(destPath);
+        if (await targetFile.exists()) await targetFile.delete();
+        await partFile.rename(destPath);
+      }
+    } else {
+      final targetFile = File(destPath);
+      if (await targetFile.exists()) await targetFile.delete();
+      await partFile.rename(destPath);
+    }
 
     session.files[fileIdx] = session.files[fileIdx].copyWith(
       bytesTransferred: received,
-      localPath: destPath,
+      localPath: finalSavedPath,
       sha256: actualSha,
     );
     session.completedFileIds.add(fileMeta.id);

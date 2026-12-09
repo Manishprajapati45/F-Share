@@ -43,6 +43,16 @@ class AppTheme {
 
     return _baseTheme(colorScheme).copyWith(
       scaffoldBackgroundColor: AppColors.background,
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: AppColors.surfaceElevated,
+        contentTextStyle: TextStyle(color: AppColors.textPrimary),
+        actionTextColor: AppColors.gold,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(14)),
+          side: BorderSide(color: AppColors.border),
+        ),
+      ),
     );
   }
 

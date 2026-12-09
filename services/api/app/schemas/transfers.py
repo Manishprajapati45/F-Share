@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.filename_utils import sanitize_relative_path
+
 TransferModeType = Literal["cloud", "hybrid"]
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -68,10 +70,16 @@ class ResolveShortCodeResponse(BaseModel):
 
 class RegisterFileItemRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
+    relative_path: str | None = Field(default=None, max_length=512)
     size_bytes: int = Field(ge=1)
     mime_type: str = Field(default="application/octet-stream", min_length=1, max_length=255)
     sha256: str | None = Field(default=None, min_length=64, max_length=64)
     prefer_multipart: bool = False
+
+    @field_validator("relative_path")
+    @classmethod
+    def validate_relative_path(cls, value: str | None) -> str | None:
+        return sanitize_relative_path(value)
 
 
 class RegisterFilesRequest(BaseModel):
@@ -86,6 +94,7 @@ class MultipartPartResponse(BaseModel):
 class RegisteredFileInstruction(BaseModel):
     file_id: uuid.UUID
     original_name: str
+    relative_path: str | None = None
     size_bytes: int
     mime_type: str
     strategy: Literal["single_put", "multipart"]
@@ -120,6 +129,7 @@ class CompleteTransferRequest(BaseModel):
 class TransferFileSummary(BaseModel):
     file_id: uuid.UUID
     original_name: str
+    relative_path: str | None = None
     size_bytes: int
     mime_type: str
     sha256: str | None
@@ -162,6 +172,7 @@ class TransferDecisionResponse(BaseModel):
 class DownloadFileAuthorization(BaseModel):
     file_id: uuid.UUID
     original_name: str
+    relative_path: str | None = None
     size_bytes: int
     mime_type: str
     sha256: str | None
@@ -199,6 +210,7 @@ class TransferProgressReportResponse(BaseModel):
 class EmailInboxItemFile(BaseModel):
     file_id: uuid.UUID
     original_name: str
+    relative_path: str | None = None
     size_bytes: int
     mime_type: str
     is_risky: bool = False
@@ -222,3 +234,56 @@ class EmailInboxTransferItem(BaseModel):
 class EmailInboxResponse(BaseModel):
     email: str
     transfers: list[EmailInboxTransferItem]
+
+
+class RecordUploadPartRequest(BaseModel):
+    part_number: int = Field(ge=1)
+    etag: str = Field(min_length=1, max_length=255)
+    size_bytes: int = Field(default=0, ge=0)
+
+
+class RecordedPartSummary(BaseModel):
+    part_number: int
+    etag: str
+    size_bytes: int
+
+
+class ResumeFileStateResponse(BaseModel):
+    file_id: uuid.UUID
+    original_name: str
+    relative_path: str | None = None
+    size_bytes: int
+    strategy: Literal["single_put", "multipart"]
+    upload_status: str
+    upload_id: str | None = None
+    part_size_bytes: int | None = None
+    completed_parts: list[RecordedPartSummary]
+    remaining_parts: list[MultipartPartResponse]
+    single_upload_url: str | None = None
+
+
+class TransferResumeStateResponse(BaseModel):
+    transfer_id: uuid.UUID
+    status: str
+    expires_in_seconds: int
+    files: list[ResumeFileStateResponse]
+
+
+class TransferHistoryItem(BaseModel):
+    transfer_id: uuid.UUID
+    direction: Literal["sent", "received"]
+    sender_label: str
+    sender_email: str | None = None
+    recipient_email: str | None = None
+    mode: str
+    status: str
+    file_count: int
+    total_bytes: int
+    download_count: int
+    max_downloads: int
+    expires_at: datetime
+    created_at: datetime
+
+
+class TransferHistoryResponse(BaseModel):
+    transfers: list[TransferHistoryItem]

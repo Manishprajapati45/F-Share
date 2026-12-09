@@ -46,6 +46,15 @@ class StoragePort(Protocol):
         expires_in_seconds: int,
     ) -> UploadInstruction: ...
 
+    def sign_multipart_parts(
+        self,
+        *,
+        object_key: str,
+        upload_id: str,
+        part_numbers: list[int],
+        expires_in_seconds: int,
+    ) -> list[PresignedPartInstruction]: ...
+
     def complete_multipart_upload(
         self,
         *,
@@ -165,6 +174,31 @@ class S3ObjectStorageService:
             part_size_bytes=part_size_bytes,
             parts=part_urls,
         )
+
+    def sign_multipart_parts(
+        self,
+        *,
+        object_key: str,
+        upload_id: str,
+        part_numbers: list[int],
+        expires_in_seconds: int,
+    ) -> list[PresignedPartInstruction]:
+        return [
+            PresignedPartInstruction(
+                part_number=part_num,
+                url=self._signer_client.generate_presigned_url(
+                    "upload_part",
+                    Params={
+                        "Bucket": self._bucket,
+                        "Key": object_key,
+                        "UploadId": upload_id,
+                        "PartNumber": part_num,
+                    },
+                    ExpiresIn=expires_in_seconds,
+                ),
+            )
+            for part_num in part_numbers
+        ]
 
     def complete_multipart_upload(
         self,

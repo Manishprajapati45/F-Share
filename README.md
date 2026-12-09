@@ -1,65 +1,64 @@
-# File-Sharing System (Blip + LocalSend Inspired)
+# F-Share — Secure and Fast
 
-A cross-platform file-sharing application supporting **Cloud/Server transfers** (across any network via short-lived links, QR codes, and short transfer codes), **Nearby LAN transfers** (direct device-to-device over Wi-Fi/LAN without routing file bytes through the cloud), and **Hybrid route selection**.
+A cross-platform file-sharing application inspired by **Blip** and **LocalSend**, targeting **Android**, **Windows**, **macOS**, and **Linux** (+ iOS support). **F-Share** combines **zero-internet Direct LAN transfers** (ECDSA TLS fingerprint pinning + mDNS discovery + LAN QR/IP pairing) with **authenticated Cloud transfers** (private S3/MinIO streaming, Gmail OTP Inbox, short codes, optional passwords, and resumable transfers).
 
-## Project Status
+---
 
-- **Completed:**
-  - Phase 1 — Project Planning & Environment Setup
-  - Phase 2 — Flutter Frontend Foundation (`flutter analyze`: 0 issues; `flutter test`: 9/9 passing)
-  - Phase 3 — FastAPI Backend Foundation (`ruff check`: 0 issues; `pytest`: 7/7 passing)
-  - Phase 4 — PostgreSQL Database & Models (Alembic migration applied; `pytest`: 10/10 passing)
-  - Phase 5 — Cloud File Upload & Download (MinIO private S3 + multipart + streaming SHA-256)
-  - Phase 6 — Sharing Links, QR Codes & Transfer Codes (QR UI, rate-limited codes, scrypt passwords)
-  - Phase 7 — Real-Time Transfer Progress (Authenticated WebSockets, byte-accurate progress, polling fallback)
-  - Phase 8 — Local Device Discovery (mDNS/DNS-SD via Bonsoir + macOS/iOS/Android permissions)
-  - Phase 9 — Direct LAN File Transfer (HTTPS over LAN, TLS fingerprint pinning, Hybrid route prompt)
-  - Phase 10 — Security Hardening, Full Testing & Production Deployment (`21/21` Pytest, `19/19` Flutter, `3/3` repo checks, live Docker/MinIO verified)
-- **Status:** All 10 planned phases implemented (native macOS/iOS/Android/Windows/Linux release compilation requires target-platform SDKs/Xcode)
-- **Architecture Strategy:** Cloud-first MVP, followed by Nearby LAN discovery and direct encrypted LAN transfer, unified under a clean transfer engine.
+## Core Capabilities
 
-See [`docs/roadmap-checklist.md`](docs/roadmap-checklist.md) for the live phase-by-phase progress tracker.
+- **Exact Preserved Black & Gold F-Share UI:** `Home` | `Receive` | `More` mobile navigation, desktop sidebar, live transfer speed & ETA cards, and custom Gold-F branding.
+- **Direct Local Wi-Fi / LAN Mode:** Zero-internet HTTPS streaming over local Wi-Fi, stale peer pruning, local-IP echo suppression, `X-File-Offset` resume, and TLS-pinned **Show LAN QR** / **Connect IP** fallback when routers isolate mDNS multicast.
+- **Cloud Transfer & Email OTP Inbox:** Direct-to-S3/MinIO presigned single & `8 MiB` multipart uploads (`/files/{id}/parts` + `/resume-state`), HTTP `Range:` download resume, Gmail OTP login (`Send Code` -> `Verify`), 6-digit device pairing, and automatic expired-transfer cleanup.
+- **Folders, History & Android Integration:** Recursive folder transfers (`Pick Folder` preserving safe `relativePath` trees), persistent `fshare_history.json`, public Android `Downloads/F-Share/` export via `MediaStore`, runtime permission prompts, and foreground transfer notifications.
 
-## Download & Install (End Users)
+---
 
-- **Android, Windows, Linux, macOS:** Download prebuilt binaries from the repository's [GitHub Releases](https://github.com/Manishprajapati45/file-sharing-app/releases) page (built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) when you push a `v*.*.*` tag or run the workflow manually in GitHub Actions).
-  - **Nearby LAN Mode** works out of the box on the same Wi-Fi without any backend server.
-  - **Cloud Mode** (across different networks) uses your deployed HTTPS backend URL — bake it in via the workflow's `api_base_url` input / `API_BASE_URL` repository variable, or enter it inside the app under **Settings -> Backend URL**.
-- **iPhone / iPad:** Apple does not permit direct unsigned website `.ipa` installs for end users; distribute signed builds via **TestFlight** or the **App Store** using a Mac with full Xcode and an Apple Developer Program account (an unsigned iOS bundle artifact is also produced by CI for verification/signing).
+## Project Documentation (Source of Truth)
 
-## Technology Stack
+| Document | Purpose |
+| :--- | :--- |
+| [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) | Live phase status, verified test runs, environment notes, and next steps |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Split control-plane / data-plane design, LAN & Cloud flows, encryption clarity |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | REST, WebSocket, OTP auth, pairing, resume, and LAN HTTPS endpoints |
+| [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) | PostgreSQL schema, Alembic migrations (`b7e4c19d3f12`), and Redis keyspaces |
+| [SECURITY.md](SECURITY.md) | Implemented security controls and operational boundaries |
+| [TESTING.md](TESTING.md) | Automated checks, `20 MiB` live Docker stress E2E, and iQOO Z6 Lite 5G QA checklist |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | `.env` reference, Docker prod overlay, Android keystore signing, and platform builds |
+| [CHANGELOG.md](CHANGELOG.md) | Release and milestone changelog |
 
-| Layer | Choice | Purpose |
-| --- | --- | --- |
-| Client | Flutter + Dart (Material 3) | Cross-platform UI and modular transfer engine |
-| Backend API | Python + FastAPI + WebSockets | Auth, transfer sessions, authorization, real-time events |
-| Database | PostgreSQL + SQLAlchemy + Alembic | Transfer metadata, devices, events, expiry (never file bytes) |
-| Object Storage | S3-compatible (MinIO locally) | Private buckets + short-lived presigned upload/download URLs |
-| Local Discovery | mDNS / DNS-SD (RFC 6762 / 6763) | Zero-conf peer discovery on the same LAN |
-| Local Transport | HTTPS over LAN | Authenticated, encrypted direct device-to-device transfer |
-| Infrastructure | Docker, Docker Compose, Nginx | Local services & production reverse proxy |
-| Testing | Pytest + Flutter Test | Unit, API, and integration tests |
+Additional reference notes remain in [`docs/`](docs/): [architecture](docs/architecture.md), [lan-platform-notes](docs/lan-platform-notes.md), [ADR 0001](docs/decisions/0001-cloud-first-and-stack.md).
 
-## Quick Start (Phase 1 Environment)
+---
 
-1. Copy the environment template:
+## Quick Start (Local Development)
+
+1. Configure environment variables:
    ```bash
    cp .env.example .env
    ```
-2. Run the environment check script to verify required tools on macOS:
+2. Start PostgreSQL, Redis, MinIO, and FastAPI backend:
    ```bash
-   ./scripts/check_env.sh
+   docker compose up -d --build
+   docker exec fileshare_api alembic upgrade head
+   curl -fsS http://localhost:8000/health
    ```
-3. Once Docker is installed, validate the Compose configuration:
+3. Run automated verification suites:
    ```bash
-   docker compose config
+   python3 -m unittest scripts/verify_phase1.py -v
+   cd services/api && .venv/bin/ruff check . && .venv/bin/pytest -q
+   cd ../../apps/client_flutter && flutter analyze && flutter test
+   ```
+4. Run F-Share locally:
+   ```bash
+   cd apps/client_flutter
+   flutter pub get
+   flutter run --dart-define=API_BASE_URL=http://localhost:8000
    ```
 
-## Documentation
+---
 
-- [System Architecture](docs/architecture.md)
-- [Initial API Contract](docs/api.md)
-- [Threat Model & Security Controls](docs/threat-model.md)
-- [Implementation Checklist](docs/roadmap-checklist.md)
-- [Deployment & Platform Build Guide](docs/deployment.md)
-- [ADR 0001: Cloud-First MVP & Stack Decisions](docs/decisions/0001-cloud-first-and-stack.md)
+## Download & Install (End Users)
+
+- **GitHub Releases:** Tag pushes (`v*.*.*`) publish **`F-Share-android.apk`**, **`F-Share-android.aab`**, **`F-Share-windows-x64.zip`** (`F-Share.exe`), **`F-Share-linux-x64.tar.gz`** (`./f-share`), **`F-Share-macos.dmg`** (`F-Share.app`), and **`F-Share-ios-unsigned.zip`** via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+- **Nearby LAN Mode** works directly on the same Wi-Fi without any internet server.
+- **Cloud Mode** works across separate networks; configure your production server URL via `--dart-define=API_BASE_URL=https://...` or inside **Settings -> Cloud Backend API**.

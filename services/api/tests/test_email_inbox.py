@@ -1,15 +1,32 @@
 from hashlib import sha256
 
 
-def test_email_targeted_transfer_inbox_flow(client, fake_storage):
+def _login_email(client, email: str) -> str:
+    req = client.post("/api/v1/auth/otp/request", json={"email": email})
+    assert req.status_code == 200, req.text
+    otp = req.json()["dev_otp"]
+    assert otp and len(otp) == 6
+    ver = client.post("/api/v1/auth/otp/verify", json={"email": email, "otp": otp})
+    assert ver.status_code == 200, ver.text
+    return ver.json()["access_token"]
+
+
+def test_email_targeted_transfer_requires_authenticated_inbox(client, fake_storage):
     payload = b"hello blip style cloud gmail share"
     digest = sha256(payload).hexdigest()
 
+    # Unauthenticated inbox access must be denied (P0 fix)
+    unauth = client.get("/api/v1/transfers/inbox")
+    assert unauth.status_code == 401
+
+    sender_token_jwt = _login_email(client, "Sender@Gmail.com")
+    friend_token_jwt = _login_email(client, "Friend@Gmail.com")
+
     create_resp = client.post(
         "/api/v1/transfers",
+        headers={"Authorization": f"Bearer {sender_token_jwt}"},
         json={
             "sender_label": "MacBook Air",
-            "sender_email": "Sender@Gmail.com",
             "recipient_email": "Friend@Gmail.com",
             "mode": "cloud",
         },
@@ -22,7 +39,10 @@ def test_email_targeted_transfer_inbox_flow(client, fake_storage):
     stoken = created["sender_token"]
 
     # Should NOT show in recipient inbox while upload is incomplete ('created')
-    pre_inbox = client.get("/api/v1/transfers/inbox", params={"email": "friend@gmail.com"})
+    pre_inbox = client.get(
+        "/api/v1/transfers/inbox",
+        headers={"Authorization": f"Bearer {friend_token_jwt}"},
+    )
     assert pre_inbox.status_code == 200
     assert pre_inbox.json()["transfers"] == []
 
@@ -53,8 +73,20 @@ def test_email_targeted_transfer_inbox_flow(client, fake_storage):
     )
     assert comp.status_code == 200
 
-    # Now recipient sees it in Gmail Cloud Inbox with a scoped recipient_token
-    inbox = client.get("/api/v1/transfers/inbox", params={"email": "FRIEND@gmail.com"})
+    # Other user cannot query friend@gmail.com inbox
+    forbidden = client.get(
+        "/api/v1/transfers/inbox",
+        params={"email": "friend@gmail.com"},
+        headers={"Authorization": f"Bearer {sender_token_jwt}"},
+    )
+    assert forbidden.status_code == 403
+
+    # Authenticated friend sees it in Gmail Cloud Inbox with a scoped recipient_token
+    inbox = client.get(
+        "/api/v1/transfers/inbox",
+        params={"email": "FRIEND@gmail.com"},
+        headers={"Authorization": f"Bearer {friend_token_jwt}"},
+    )
     assert inbox.status_code == 200
     body = inbox.json()
     assert body["email"] == "friend@gmail.com"
@@ -80,15 +112,19 @@ def test_email_targeted_transfer_inbox_flow(client, fake_storage):
     )
     assert reject_resp.status_code == 200
 
-    after_reject = client.get("/api/v1/transfers/inbox", params={"email": "friend@gmail.com"})
+    after_reject = client.get(
+        "/api/v1/transfers/inbox",
+        headers={"Authorization": f"Bearer {friend_token_jwt}"},
+    )
     assert after_reject.status_code == 200
     assert after_reject.json()["transfers"] == []
 
 
 def test_email_inbox_hides_password_protected_filenames_and_rejects_bad_email(client, fake_storage):
-    bad = client.get("/api/v1/transfers/inbox", params={"email": "not-an-email"})
+    bad = client.post("/api/v1/auth/otp/request", json={"email": "not-an-email"})
     assert bad.status_code == 422
 
+    locked_jwt = _login_email(client, "locked@gmail.com")
     payload = b"secret bytes"
     digest = sha256(payload).hexdigest()
     created = client.post(
@@ -115,7 +151,10 @@ def test_email_inbox_hides_password_protected_filenames_and_rejects_bad_email(cl
         json={"files": [{"file_id": finfo["file_id"], "sha256": digest}]},
     )
 
-    inbox = client.get("/api/v1/transfers/inbox", params={"email": "locked@gmail.com"})
+    inbox = client.get(
+        "/api/v1/transfers/inbox",
+        headers={"Authorization": f"Bearer {locked_jwt}"},
+    )
     assert inbox.status_code == 200
     item = inbox.json()["transfers"][0]
     assert item["requires_password"] is True

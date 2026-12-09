@@ -15,6 +15,7 @@ enum TransferStatus {
   draft,
   awaitingAcceptance,
   transferring,
+  paused,
   verifyingHash,
   completed,
   rejected,
@@ -30,6 +31,7 @@ class TransferFileItem {
     required this.name,
     required this.sizeBytes,
     this.mimeType = 'application/octet-stream',
+    this.relativePath,
     this.sha256,
     this.bytesTransferred = 0,
     this.localPath,
@@ -40,6 +42,7 @@ class TransferFileItem {
   final String name;
   final int sizeBytes;
   final String mimeType;
+  final String? relativePath;
   final String? sha256;
   final int bytesTransferred;
   final String? localPath;
@@ -52,6 +55,7 @@ class TransferFileItem {
 
   TransferFileItem copyWith({
     String? id,
+    String? relativePath,
     int? bytesTransferred,
     String? sha256,
     String? localPath,
@@ -62,6 +66,7 @@ class TransferFileItem {
       name: name,
       sizeBytes: sizeBytes,
       mimeType: mimeType,
+      relativePath: relativePath ?? this.relativePath,
       sha256: sha256 ?? this.sha256,
       bytesTransferred: bytesTransferred ?? this.bytesTransferred,
       localPath: localPath ?? this.localPath,
@@ -254,4 +259,44 @@ class EmailInboxTransfer {
   final DateTime expiresAt;
   final DateTime createdAt;
   final List<TransferFileItem> files;
+}
+
+@immutable
+class DevicePairingInfo {
+  const DevicePairingInfo({
+    required this.pairingId,
+    required this.peerDeviceId,
+    required this.deviceName,
+    required this.platform,
+    required this.isOnline,
+    required this.lastSeenAt,
+    this.tlsFingerprint,
+    this.pairedAt,
+  });
+
+  final String pairingId;
+  final String peerDeviceId;
+  final String deviceName;
+  final String platform;
+  final String? tlsFingerprint;
+  final bool isOnline;
+  final DateTime? pairedAt;
+  final DateTime lastSeenAt;
+}
+
+@immutable
+class AuthUserSession {
+  const AuthUserSession({
+    required this.userId,
+    required this.email,
+    required this.displayName,
+    required this.accessToken,
+    required this.expiresAt,
+  });
+
+  final String userId;
+  final String email;
+  final String displayName;
+  final String accessToken;
+  final DateTime expiresAt;
 }

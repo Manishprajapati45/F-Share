@@ -84,7 +84,9 @@ class FileItemCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      file.name,
+                      file.relativePath != null && file.relativePath!.isNotEmpty
+                          ? file.relativePath!
+                          : file.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.titleSmall?.copyWith(

@@ -54,6 +54,29 @@ class _SendScreenState extends State<SendScreen> {
     }
   }
 
+  Future<void> _pickFolder() async {
+    final dirUri = await FilePicker.pickDirectory(
+      dialogTitle: 'Select folder to send',
+    );
+    if (dirUri == null) return;
+    final dirPath = dirUri.isScheme('file')
+        ? dirUri.toFilePath()
+        : dirUri.toString();
+    if (dirPath.trim().isEmpty) return;
+    final res = await widget.appState.stageFolder(dirPath);
+    if (!mounted) return;
+    if (res.addedCount > 0) {
+      final note = res.truncated
+          ? 'Added first ${res.addedCount} files from folder.'
+          : 'Added ${res.addedCount} file(s) from folder.';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(note)));
+    } else if (widget.appState.lastError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.appState.lastError!)),
+      );
+    }
+  }
+
   Future<void> _startCloudFlow() async {
     if (_requirePassword && _passwordController.text.trim().length < 4) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -198,11 +221,22 @@ class _SendScreenState extends State<SendScreen> {
         SectionHeader(
           title: 'Send Files',
           subtitle:
-              'Pick files from your device and send directly over LAN or private Cloud.',
-          trailing: FilledButton.icon(
-            onPressed: isBusy ? null : _pickRealFiles,
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Pick Files'),
+              'Pick files or folders to send directly over LAN or private Cloud.',
+          trailing: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed: isBusy ? null : _pickRealFiles,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Files'),
+              ),
+              OutlinedButton.icon(
+                onPressed: isBusy ? null : _pickFolder,
+                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                label: const Text('Folder'),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 20),
@@ -221,18 +255,18 @@ class _SendScreenState extends State<SendScreen> {
                 segments: const [
                   ButtonSegment(
                     value: TransferMode.hybrid,
-                    icon: Icon(Icons.auto_awesome_outlined),
-                    label: Text('Hybrid (Auto)'),
+                    icon: Icon(Icons.auto_awesome_outlined, size: 18),
+                    label: Text('Auto'),
                   ),
                   ButtonSegment(
                     value: TransferMode.cloud,
-                    icon: Icon(Icons.cloud_upload_outlined),
+                    icon: Icon(Icons.cloud_upload_outlined, size: 18),
                     label: Text('Cloud'),
                   ),
                   ButtonSegment(
                     value: TransferMode.local,
-                    icon: Icon(Icons.wifi_tethering_rounded),
-                    label: Text('Local LAN'),
+                    icon: Icon(Icons.wifi_tethering_rounded, size: 18),
+                    label: Text('Wi-Fi LAN'),
                   ),
                 ],
                 selected: {_selectedRoute},
@@ -331,7 +365,7 @@ class _SendScreenState extends State<SendScreen> {
             icon: Icons.folder_open_rounded,
             title: 'Your send queue is empty',
             description:
-                'Choose one or more files from your computer or phone to compute SHA-256 and send via Cloud or Nearby LAN.',
+                'Choose files or an entire folder from your device to verify SHA-256 and send via Cloud or Nearby LAN.',
             actionLabel: 'Pick Files',
             onAction: _pickRealFiles,
           )

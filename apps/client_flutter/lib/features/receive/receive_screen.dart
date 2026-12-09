@@ -22,6 +22,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
   final TextEditingController _linkOrCodeController = TextEditingController();
   final TextEditingController _tokenController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _otpController = TextEditingController();
   late final TextEditingController _myEmailController;
 
   @override
@@ -29,7 +30,8 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     super.initState();
     _myEmailController =
         TextEditingController(text: widget.appState.userEmail);
-    if (widget.appState.userEmail.isNotEmpty) {
+    if (widget.appState.userEmail.isNotEmpty &&
+        widget.appState.isEmailAuthenticated) {
       widget.appState.refreshEmailInbox();
     }
   }
@@ -39,6 +41,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     _linkOrCodeController.dispose();
     _tokenController.dispose();
     _passwordController.dispose();
+    _otpController.dispose();
     _myEmailController.dispose();
     super.dispose();
   }
@@ -50,26 +53,74 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
       ),
     );
     if (!mounted || scanned == null || scanned.trim().isEmpty) return;
-    _linkOrCodeController.text = scanned.trim();
+    final trimmed = scanned.trim();
+    if (trimmed.startsWith('fshare-lan://')) {
+      final uri = Uri.tryParse(trimmed);
+      final host = uri?.queryParameters['host'] ?? uri?.host;
+      final port = int.tryParse(uri?.queryParameters['port'] ?? '') ??
+          (uri?.hasPort == true ? uri!.port : 53318);
+      if (host != null && host.isNotEmpty) {
+        final peer = await widget.appState.connectLanPeerManually(
+          host: host,
+          port: port,
+          deviceId: uri?.queryParameters['id'],
+          displayName: uri?.queryParameters['name'],
+          fingerprint: uri?.queryParameters['fp'],
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              peer != null
+                  ? 'Paired over Wi-Fi with ${peer.displayName} ($host:$port)'
+                  : (widget.appState.lastError ??
+                      'Could not reach LAN peer at $host:$port.'),
+            ),
+          ),
+        );
+        if (peer != null) {
+          widget.appState.navigateTo(AppRouteId.nearby.index);
+        }
+        return;
+      }
+    }
+    _linkOrCodeController.text = trimmed;
     _tokenController.clear();
     await _inspectTransfer();
   }
 
-  Future<void> _saveInboxEmail() async {
-    final ok = await widget.appState.setUserEmail(_myEmailController.text);
+  Future<void> _requestOtp() async {
+    final ok = await widget.appState.requestEmailOtp(
+      email: _myEmailController.text,
+    );
     if (!mounted) return;
-    if (!ok && widget.appState.lastError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.appState.lastError!)),
-      );
-      return;
+    if (ok && widget.appState.lastDevOtpHint != null) {
+      _otpController.text = widget.appState.lastDevOtpHint!;
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          widget.appState.userEmail.isEmpty
-              ? 'Cloud email cleared.'
-              : 'Checking Cloud Inbox for ${widget.appState.userEmail}',
+          ok
+              ? 'Verification code sent to ${_myEmailController.text.trim()}.'
+              : (widget.appState.lastError ??
+                  'Could not send verification code.'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _verifyOtp() async {
+    final ok = await widget.appState.verifyEmailOtp(
+      email: _myEmailController.text,
+      otp: _otpController.text,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Signed in as ${widget.appState.userEmail}'
+              : (widget.appState.lastError ?? 'Invalid or expired OTP code.'),
         ),
       ),
     );
@@ -81,6 +132,8 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
         return 'Ready to Download';
       case TransferStatus.transferring:
         return 'Transferring';
+      case TransferStatus.paused:
+        return 'Paused';
       case TransferStatus.verifyingHash:
         return 'Verifying';
       case TransferStatus.completed:
@@ -312,10 +365,19 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                           ),
                     ),
                   ),
+                  if (widget.appState.isEmailAuthenticated)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: StatusBadge(
+                        label: 'Verified',
+                        icon: Icons.verified_rounded,
+                        color: AppColors.onlineGreen,
+                      ),
+                    ),
                   IconButton(
                     tooltip: 'Refresh Cloud Inbox',
                     onPressed: isInboxLoading ||
-                            widget.appState.userEmail.isEmpty
+                            !widget.appState.isEmailAuthenticated
                         ? null
                         : () => widget.appState.refreshEmailInbox(),
                     icon: isInboxLoading
@@ -330,7 +392,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Receive files sent directly to your Gmail / Email over Cloud.',
+                'Verify your Gmail with a one-time code to receive Blip-style Cloud transfers directly.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -341,8 +403,13 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                   Expanded(
                     child: TextField(
                       controller: _myEmailController,
+                      enabled: !widget.appState.isEmailAuthenticated,
                       keyboardType: TextInputType.emailAddress,
-                      onSubmitted: (_) => _saveInboxEmail(),
+                      onSubmitted: (_) {
+                        if (!widget.appState.isEmailAuthenticated) {
+                          _requestOtp();
+                        }
+                      },
                       decoration: const InputDecoration(
                         labelText: 'Your Gmail / Email',
                         hintText: 'you@gmail.com',
@@ -352,13 +419,70 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  FilledButton.tonal(
-                    onPressed: isInboxLoading ? null : _saveInboxEmail,
-                    child: const Text('Save'),
-                  ),
+                  if (!widget.appState.isEmailAuthenticated)
+                    FilledButton.tonal(
+                      onPressed: widget.appState.isOtpRequestInFlight
+                          ? null
+                          : _requestOtp,
+                      child: Text(
+                        widget.appState.isOtpSent ? 'Resend' : 'Send Code',
+                      ),
+                    )
+                  else
+                    OutlinedButton(
+                      onPressed: () async {
+                        await widget.appState.logoutCloudEmail();
+                        _otpController.clear();
+                      },
+                      child: const Text('Sign Out'),
+                    ),
                 ],
               ),
-              if (widget.appState.userEmail.isNotEmpty) ...[
+              if (widget.appState.isOtpSent &&
+                  !widget.appState.isEmailAuthenticated) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _otpController,
+                        keyboardType: TextInputType.number,
+                        onSubmitted: (_) => _verifyOtp(),
+                        decoration: const InputDecoration(
+                          labelText: '6-digit OTP Code',
+                          hintText: 'e.g. 482910',
+                          prefixIcon: Icon(Icons.pin_outlined),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      onPressed: widget.appState.isOtpRequestInFlight
+                          ? null
+                          : _verifyOtp,
+                      child: const Text('Verify'),
+                    ),
+                  ],
+                ),
+                if (widget.appState.lastDevOtpHint != null) ...[
+                  const SizedBox(height: 8),
+                  ActionChip(
+                    avatar: const Icon(
+                      Icons.auto_fix_high_rounded,
+                      size: 16,
+                      color: AppColors.gold,
+                    ),
+                    label: Text(
+                      'Dev OTP: ${widget.appState.lastDevOtpHint} (Tap to fill)',
+                    ),
+                    onPressed: () {
+                      _otpController.text = widget.appState.lastDevOtpHint!;
+                    },
+                  ),
+                ],
+              ],
+              if (widget.appState.isEmailAuthenticated) ...[
                 const SizedBox(height: 14),
                 if (inboxItems.isEmpty)
                   Text(
@@ -407,7 +531,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                           const SizedBox(height: 4),
                           Text(
                             item.files.isNotEmpty
-                                ? '${item.fileCount} file(s) • ${formatBytes(item.totalBytes)} • ${item.files.map((f) => f.name).join(', ')}'
+                                ? '${item.fileCount} file(s) • ${formatBytes(item.totalBytes)} • ${item.files.map((f) => f.relativePath ?? f.name).join(', ')}'
                                 : '${item.fileCount} protected file(s) • ${formatBytes(item.totalBytes)}',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
@@ -426,7 +550,8 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
                                     ? null
                                     : () => widget.appState
                                         .openEmailInboxTransfer(item),
-                                icon: const Icon(Icons.visibility_rounded, size: 18),
+                                icon: const Icon(Icons.visibility_rounded,
+                                    size: 18),
                                 label: const Text('Inspect & Accept'),
                               ),
                               OutlinedButton(

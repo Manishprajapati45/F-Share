@@ -1,9 +1,10 @@
+import math
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
@@ -12,6 +13,7 @@ from app.core.filename_utils import (
     is_valid_mime_type,
     is_valid_sha256_hex,
     sanitize_filename,
+    sanitize_relative_path,
 )
 from app.core.security import (
     create_scoped_recipient_claim,
@@ -24,13 +26,23 @@ from app.core.security import (
     verify_scoped_recipient_claim,
     verify_token,
 )
-from app.models.entities import Transfer, TransferEvent, TransferFile
+from app.models.entities import (
+    Device,
+    Transfer,
+    TransferEvent,
+    TransferFile,
+    TransferFilePart,
+    User,
+)
 from app.schemas.transfers import (
     CompleteTransferRequest,
     DownloadFileAuthorization,
     MultipartPartResponse,
+    RecordedPartSummary,
+    RecordUploadPartRequest,
     RegisteredFileInstruction,
     RegisterFilesRequest,
+    ResumeFileStateResponse,
     TransferCreateRequest,
     TransferProgressReportRequest,
 )
@@ -61,6 +73,8 @@ def create_transfer_session(
     settings: Settings,
     payload: TransferCreateRequest,
     device_id: uuid.UUID | None = None,
+    owner_id: uuid.UUID | None = None,
+    verified_sender_email: str | None = None,
 ) -> tuple[Transfer, str, str]:
     """Create a transfer session returning (transfer, sender_token, recipient_token)."""
     sender_token = generate_secret_token(32)
@@ -81,9 +95,10 @@ def create_transfer_session(
     password_digest = hash_password(payload.password) if payload.password else None
 
     transfer = Transfer(
+        owner_id=owner_id,
         device_id=device_id,
         sender_label=payload.sender_label.strip(),
-        sender_email=payload.sender_email,
+        sender_email=payload.sender_email or verified_sender_email,
         recipient_email=payload.recipient_email,
         sender_token_hash=hash_token(sender_token, settings.token_pepper),
         recipient_token_hash=hash_token(recipient_token, settings.token_pepper),
@@ -253,6 +268,7 @@ def register_transfer_files(
             )
 
         safe_name = sanitize_filename(item.filename)
+        safe_rel_path = sanitize_relative_path(item.relative_path)
         object_key = f"transfers/{transfer.id}/{uuid.uuid4().hex}"
         use_multipart = (
             item.prefer_multipart or item.size_bytes > settings.multipart_threshold_bytes
@@ -277,6 +293,7 @@ def register_transfer_files(
             transfer_id=transfer.id,
             object_key=object_key,
             original_name=safe_name,
+            relative_path=safe_rel_path,
             size_bytes=item.size_bytes,
             mime_type=item.mime_type,
             sha256=item.sha256.lower() if item.sha256 else None,
@@ -290,6 +307,7 @@ def register_transfer_files(
             RegisteredFileInstruction(
                 file_id=file_row.id,
                 original_name=file_row.original_name,
+                relative_path=file_row.relative_path,
                 size_bytes=file_row.size_bytes,
                 mime_type=file_row.mime_type,
                 strategy="multipart" if use_multipart else "single_put",
@@ -370,13 +388,24 @@ def complete_transfer_upload(
                 )
             f.sha256 = submitted.sha256.lower()
 
-        if f.multipart_upload_id and submitted and submitted.parts:
-            storage.complete_multipart_upload(
-                object_key=f.object_key,
-                upload_id=f.multipart_upload_id,
-                parts=[(p.part_number, p.etag) for p in submitted.parts],
-            )
-            f.multipart_upload_id = None
+        if f.multipart_upload_id:
+            parts_for_complete: list[tuple[int, str]] = []
+            if submitted and submitted.parts:
+                parts_for_complete = [(p.part_number, p.etag) for p in submitted.parts]
+            else:
+                persisted_parts = db.execute(
+                    select(TransferFilePart)
+                    .where(TransferFilePart.file_id == f.id)
+                    .order_by(TransferFilePart.part_number.asc())
+                ).scalars().all()
+                parts_for_complete = [(p.part_number, p.etag) for p in persisted_parts]
+            if parts_for_complete:
+                storage.complete_multipart_upload(
+                    object_key=f.object_key,
+                    upload_id=f.multipart_upload_id,
+                    parts=parts_for_complete,
+                )
+                f.multipart_upload_id = None
 
         if not storage.verify_object_size(
             object_key=f.object_key, expected_size_bytes=f.size_bytes
@@ -605,6 +634,7 @@ def authorize_downloads(
             DownloadFileAuthorization(
                 file_id=f.id,
                 original_name=f.original_name,
+                relative_path=f.relative_path,
                 size_bytes=f.size_bytes,
                 mime_type=f.mime_type,
                 sha256=f.sha256,
@@ -751,3 +781,192 @@ def list_email_inbox_transfers(
         )
         items.append((transfer, claim_token))
     return items
+
+
+def record_uploaded_file_part(
+    db: Session,
+    settings: Settings,
+    *,
+    transfer_id: uuid.UUID,
+    file_id: uuid.UUID,
+    raw_token: str,
+    payload: RecordUploadPartRequest,
+) -> TransferFilePart:
+    """Persist an uploaded multipart ETag so interrupted uploads can resume seamlessly."""
+    transfer, _ = authorize_transfer_access(
+        db,
+        settings,
+        transfer_id,
+        raw_token,
+        require_sender=True,
+    )
+    if transfer.status not in {"created", "uploading"}:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="transfer_not_accepting_uploads",
+            message=f"Cannot record parts when transfer status is '{transfer.status}'.",
+        )
+
+    file_row = next((f for f in transfer.files if f.id == file_id), None)
+    if file_row is None:
+        raise AppError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="file_not_found",
+            message="File not found in this transfer.",
+        )
+
+    existing = db.execute(
+        select(TransferFilePart).where(
+            TransferFilePart.file_id == file_id,
+            TransferFilePart.part_number == payload.part_number,
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        existing = TransferFilePart(
+            file_id=file_id,
+            part_number=payload.part_number,
+            etag=payload.etag.strip(),
+            size_bytes=payload.size_bytes,
+        )
+        db.add(existing)
+    else:
+        existing.etag = payload.etag.strip()
+        existing.size_bytes = payload.size_bytes
+
+    db.commit()
+    db.refresh(existing)
+    return existing
+
+
+def get_transfer_resume_state(
+    db: Session,
+    settings: Settings,
+    storage: StoragePort,
+    *,
+    transfer_id: uuid.UUID,
+    raw_token: str,
+) -> tuple[Transfer, list[ResumeFileStateResponse]]:
+    """Return recorded parts plus fresh presigned URLs only for remaining parts."""
+    transfer, _ = authorize_transfer_access(
+        db,
+        settings,
+        transfer_id,
+        raw_token,
+        require_sender=True,
+    )
+    file_states: list[ResumeFileStateResponse] = []
+    chunk_size = settings.multipart_chunk_size_bytes
+
+    for f in transfer.files:
+        parts_rows = db.execute(
+            select(TransferFilePart)
+            .where(TransferFilePart.file_id == f.id)
+            .order_by(TransferFilePart.part_number.asc())
+        ).scalars().all()
+        completed = [
+            RecordedPartSummary(
+                part_number=p.part_number,
+                etag=p.etag,
+                size_bytes=p.size_bytes,
+            )
+            for p in parts_rows
+        ]
+        completed_numbers = {p.part_number for p in parts_rows}
+
+        if f.multipart_upload_id:
+            total_parts = max(1, math.ceil(f.size_bytes / chunk_size))
+            missing = [n for n in range(1, total_parts + 1) if n not in completed_numbers]
+            remaining_signed = (
+                storage.sign_multipart_parts(
+                    object_key=f.object_key,
+                    upload_id=f.multipart_upload_id,
+                    part_numbers=missing,
+                    expires_in_seconds=settings.presigned_url_ttl_seconds,
+                )
+                if missing and f.upload_status == "pending"
+                else []
+            )
+            file_states.append(
+                ResumeFileStateResponse(
+                    file_id=f.id,
+                    original_name=f.original_name,
+                    relative_path=f.relative_path,
+                    size_bytes=f.size_bytes,
+                    strategy="multipart",
+                    upload_status=f.upload_status,
+                    upload_id=f.multipart_upload_id,
+                    part_size_bytes=chunk_size,
+                    completed_parts=completed,
+                    remaining_parts=[
+                        MultipartPartResponse(part_number=p.part_number, upload_url=p.url)
+                        for p in remaining_signed
+                    ],
+                    single_upload_url=None,
+                )
+            )
+        else:
+            single_url = (
+                storage.create_single_upload_url(
+                    object_key=f.object_key,
+                    content_type=f.mime_type,
+                    expires_in_seconds=settings.presigned_url_ttl_seconds,
+                ).upload_url
+                if f.upload_status == "pending"
+                else None
+            )
+            file_states.append(
+                ResumeFileStateResponse(
+                    file_id=f.id,
+                    original_name=f.original_name,
+                    relative_path=f.relative_path,
+                    size_bytes=f.size_bytes,
+                    strategy="single_put",
+                    upload_status=f.upload_status,
+                    completed_parts=completed,
+                    remaining_parts=[],
+                    single_upload_url=single_url,
+                )
+            )
+
+    return transfer, file_states
+
+
+def list_transfer_history(
+    db: Session,
+    *,
+    user: User | None = None,
+    device: Device | None = None,
+) -> list[tuple[Transfer, Literal["sent", "received"]]]:
+    """Return durable transfer history for an authenticated user and/or device."""
+    conditions = []
+    if user is not None:
+        conditions.append(Transfer.owner_id == user.id)
+        if user.email:
+            conditions.append(Transfer.sender_email == user.email)
+            conditions.append(Transfer.recipient_email == user.email)
+    if device is not None:
+        conditions.append(Transfer.device_id == device.id)
+
+    if not conditions:
+        return []
+
+    stmt = (
+        select(Transfer)
+        .options(selectinload(Transfer.files))
+        .where(or_(*conditions))
+        .order_by(Transfer.created_at.desc())
+        .limit(100)
+    )
+    rows = db.execute(stmt).scalars().all()
+    results: list[tuple[Transfer, Literal["sent", "received"]]] = []
+    for t in rows:
+        is_received = (
+            user is not None
+            and user.email is not None
+            and t.recipient_email == user.email
+            and t.owner_id != user.id
+            and (device is None or t.device_id != device.id)
+        )
+        direction: Literal["sent", "received"] = "received" if is_received else "sent"
+        results.append((t, direction))
+    return results

@@ -112,6 +112,7 @@ class TransferProgressScreen extends StatelessWidget {
           for (final session in active) ...[
             _ActiveSharingSpeedCard(
               session: session,
+              onPause: () => appState.pauseActiveTransfer(session.id),
               onCancel: () => appState.cancelActiveTransfer(session.id),
             ),
             const SizedBox(height: 16),
@@ -121,6 +122,16 @@ class TransferProgressScreen extends StatelessWidget {
             session: latestShare,
             onCopy: (label, val) => _copy(context, label, val),
             onSendMore: () => appState.navigateTo(AppRouteId.home.index),
+          ),
+        ] else if (latestHistory != null &&
+            (latestHistory.status == TransferStatus.paused ||
+                latestHistory.status == TransferStatus.failed) &&
+            appState.hasResumableState(latestHistory.id)) ...[
+          _PausedOrInterruptedCard(
+            session: latestHistory,
+            isPaused: latestHistory.status == TransferStatus.paused,
+            onResume: () => appState.resumeTransfer(latestHistory.id),
+            onBackHome: () => appState.navigateTo(AppRouteId.home.index),
           ),
         ] else if (latestHistory != null &&
             latestHistory.status == TransferStatus.completed) ...[
@@ -146,10 +157,12 @@ class TransferProgressScreen extends StatelessWidget {
 class _ActiveSharingSpeedCard extends StatelessWidget {
   const _ActiveSharingSpeedCard({
     required this.session,
+    required this.onPause,
     required this.onCancel,
   });
 
   final TransferSession session;
+  final VoidCallback onPause;
   final VoidCallback onCancel;
 
   @override
@@ -293,7 +306,10 @@ class _ActiveSharingSpeedCard extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      file.name,
+                      file.relativePath != null &&
+                              file.relativePath!.isNotEmpty
+                          ? file.relativePath!
+                          : file.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -315,13 +331,24 @@ class _ActiveSharingSpeedCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Align(
             alignment: Alignment.centerRight,
-            child: OutlinedButton.icon(
-              onPressed: onCancel,
-              icon: const Icon(Icons.close_rounded, size: 18),
-              label: const Text('Cancel'),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: onPause,
+                  icon: const Icon(Icons.pause_rounded, size: 18),
+                  label: const Text('Pause'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: onCancel,
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  label: const Text('Cancel'),
+                ),
+              ],
             ),
           ),
         ],
@@ -388,13 +415,20 @@ class _IncomingLanSpeedCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                '${f.name} (${formatBytes(f.sizeBytes)})',
+                '${f.relativePath != null && f.relativePath!.isNotEmpty ? f.relativePath! : f.name} (${formatBytes(f.sizeBytes)})',
                 style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 13,
                 ),
               ),
             ),
+          if (lan.status == TransferStatus.paused) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Paused by sender — partial bytes kept for resume.',
+              style: TextStyle(color: AppColors.gold, fontSize: 12),
+            ),
+          ],
           if (lan.status == TransferStatus.transferring) ...[
             const SizedBox(height: 8),
             ClipRRect(
@@ -553,6 +587,93 @@ class _CompletedCloudShareCard extends StatelessWidget {
               onPressed: onSendMore,
               child: const Text('Done / Send More'),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PausedOrInterruptedCard extends StatelessWidget {
+  const _PausedOrInterruptedCard({
+    required this.session,
+    required this.isPaused,
+    required this.onResume,
+    required this.onBackHome,
+  });
+
+  final TransferSession session;
+  final bool isPaused;
+  final VoidCallback onResume;
+  final VoidCallback onBackHome;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (session.overallProgress * 100).round();
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.gold.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isPaused
+                    ? Icons.pause_circle_outline_rounded
+                    : Icons.refresh_rounded,
+                color: AppColors.gold,
+                size: 24,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  isPaused
+                      ? 'Paused (${session.peerName})'
+                      : 'Interrupted (${session.peerName})',
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Text(
+                '$pct%',
+                style: const TextStyle(
+                  color: AppColors.gold,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${formatBytes(session.transferredBytes)} / ${formatBytes(session.totalBytes)} saved — resume seamlessly from last checkpoint.',
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              FilledButton.icon(
+                onPressed: onResume,
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Resume Transfer'),
+              ),
+              OutlinedButton(
+                onPressed: onBackHome,
+                child: const Text('Back to Home'),
+              ),
+            ],
           ),
         ],
       ),
