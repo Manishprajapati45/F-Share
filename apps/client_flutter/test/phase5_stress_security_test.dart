@@ -146,12 +146,20 @@ void main() {
       ..badCertificateCallback = (_, _, _) => true;
     addTearDown(() => http.close(force: true));
 
-    // 1. Oversized prepare (> 256 KB) -> 413
-    final bigReq = await http.postUrl(Uri.parse('https://127.0.0.1:$port/lan/v1/prepare'));
-    bigReq.write('A' * (300 * 1024));
-    final bigResp = await bigReq.close();
-    await bigResp.drain<void>();
-    expect(bigResp.statusCode, HttpStatus.requestEntityTooLarge);
+    // 1. Oversized prepare (> 256 KB) -> 413 (or TCP RST when Linux closes oversized body early)
+    var oversizedRejected = false;
+    try {
+      final bigReq = await http.postUrl(Uri.parse('https://127.0.0.1:$port/lan/v1/prepare'));
+      bigReq.write('A' * (300 * 1024));
+      final bigResp = await bigReq.close();
+      await bigResp.drain<void>();
+      oversizedRejected = bigResp.statusCode == HttpStatus.requestEntityTooLarge;
+    } on SocketException {
+      oversizedRejected = true;
+    } on HttpException {
+      oversizedRejected = true;
+    }
+    expect(oversizedRejected, isTrue);
 
     // 2. Prepare with malicious traversal filename & relative_path -> safely stripped inside subRecv
     final payload = utf8.encode('safe bytes despite bad name');
@@ -219,26 +227,30 @@ void main() {
     addTearDown(() => srv.close(force: true));
 
     srv.listen((req) async {
-      final range = req.headers.value('range');
-      rangeHeaders.add(range);
-      if (range == null) {
-        req.response.statusCode = HttpStatus.ok;
-        req.response.contentLength = fullData.length;
-        // Drip chunks slowly enough that pause triggers before EOF
-        for (var off = 0; off < fullData.length; off += 4096) {
-          req.response.add(fullData.sublist(off, off + 4096));
-          await req.response.flush();
-          await Future<void>.delayed(const Duration(milliseconds: 2));
+      try {
+        final range = req.headers.value('range');
+        rangeHeaders.add(range);
+        if (range == null) {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.contentLength = fullData.length;
+          // Drip 2 KB chunks cleanly so pause triggers deterministically before EOF
+          for (var off = 0; off < fullData.length; off += 2048) {
+            req.response.add(fullData.sublist(off, off + 2048));
+            await req.response.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          await req.response.close();
+        } else {
+          final match = RegExp(r'bytes=(\d+)-').firstMatch(range);
+          final start = int.parse(match!.group(1)!);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set('Content-Range', 'bytes $start-${fullData.length - 1}/${fullData.length}');
+          req.response.contentLength = fullData.length - start;
+          req.response.add(fullData.sublist(start));
+          await req.response.close();
         }
-        await req.response.close();
-      } else {
-        final match = RegExp(r'bytes=(\d+)-').firstMatch(range);
-        final start = int.parse(match!.group(1)!);
-        req.response.statusCode = HttpStatus.partialContent;
-        req.response.headers.set('Content-Range', 'bytes $start-${fullData.length - 1}/${fullData.length}');
-        req.response.contentLength = fullData.length - start;
-        req.response.add(fullData.sublist(start));
-        await req.response.close();
+      } catch (_) {
+        // Expected Broken pipe / aborted socket when TransferPausedException cancels download mid-stream
       }
     });
 
